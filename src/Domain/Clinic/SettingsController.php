@@ -8,6 +8,7 @@ use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
 use App\Core\Attributes\Middleware;
 use App\Core\BaseController;
+use App\Domain\Email\EmailService;
 use App\Middleware\TenantMiddleware;
 use App\Domain\Platform\TenantRepository; // Reusing the repository
 use Psr\Http\Message\ResponseInterface as Response;
@@ -27,11 +28,16 @@ use Psr\Container\ContainerInterface;
 class SettingsController extends BaseController
 {
     private TenantRepository $tenantRepository;
+    private EmailService $emailService;
 
-    public function __construct(ContainerInterface $container, TenantRepository $tenantRepository)
-    {
+    public function __construct(
+        ContainerInterface $container,
+        TenantRepository $tenantRepository,
+        EmailService $emailService
+    ) {
         parent::__construct($container);
         $this->tenantRepository = $tenantRepository;
+        $this->emailService = $emailService;
     }
 
     /**
@@ -133,5 +139,81 @@ class SettingsController extends BaseController
         $this->tenantRepository->updateDisplayConfig($clinicId, $body);
 
         return $this->success($response, null, 'Görünüm ayarları başarıyla güncellendi.');
+    }
+
+    /**
+     * Klinik geliştirme / destek talebini destek@globalpozitif.com.tr adresine iletir.
+     */
+    #[Route('POST', '/development-request')]
+    public function submitDevelopmentRequest(Request $request, Response $response): Response
+    {
+        $clinicId = (int) $this->getClinicId($request);
+        $body = $request->getParsedBody() ?? [];
+
+        $subject = trim((string) ($body['subject'] ?? ''));
+        $category = trim((string) ($body['category'] ?? 'Yeni Özellik'));
+        $priority = trim((string) ($body['priority'] ?? 'Normal'));
+        $description = trim((string) ($body['description'] ?? ''));
+
+        if ($subject === '' || mb_strlen($subject) < 3) {
+            return $this->error($response, 'Lütfen en az 3 karakterlik bir talep başlığı girin.', 400);
+        }
+
+        if ($description === '' || mb_strlen($description) < 10) {
+            return $this->error($response, 'Lütfen geliştirme talebinizi en az 10 karakterle detaylandırın.', 400);
+        }
+
+        $clinic = $this->tenantRepository->getBasicInfo($clinicId) ?? [];
+        $clinicName = $clinic['name'] ?? ("Klinik #{$clinicId}");
+        $clinicPrefix = $clinic['domain_prefix'] ?? '-';
+        $clinicEmail = $clinic['email'] ?? null;
+        $clinicPhone = $clinic['phone'] ?? '-';
+
+        $userAttr = $request->getAttribute('user');
+        $senderUser = is_array($userAttr) ? ($userAttr['username'] ?? $userAttr['name'] ?? '-') : '-';
+
+        $safeClinic = htmlspecialchars((string) $clinicName, ENT_QUOTES, 'UTF-8');
+        $safePrefix = htmlspecialchars((string) $clinicPrefix, ENT_QUOTES, 'UTF-8');
+        $safePhone = htmlspecialchars((string) $clinicPhone, ENT_QUOTES, 'UTF-8');
+        $safeEmail = htmlspecialchars((string) ($clinicEmail ?? '-'), ENT_QUOTES, 'UTF-8');
+        $safeUser = htmlspecialchars((string) $senderUser, ENT_QUOTES, 'UTF-8');
+        $safeCategory = htmlspecialchars($category, ENT_QUOTES, 'UTF-8');
+        $safePriority = htmlspecialchars($priority, ENT_QUOTES, 'UTF-8');
+        $safeSubject = htmlspecialchars($subject, ENT_QUOTES, 'UTF-8');
+        $safeDesc = nl2br(htmlspecialchars($description, ENT_QUOTES, 'UTF-8'));
+        $sentAt = date('d.m.Y H:i:s');
+
+        $mailBody = "<h2>Pozitif Klinik — Geliştirme Talebi</h2>"
+            . "<p>Bir klinikten yeni geliştirme / iyileştirme talebi iletildi:</p>"
+            . "<ul>"
+            . "<li><strong>Klinik:</strong> {$safeClinic} (ID: {$clinicId} / {$safePrefix}.pozitifklinik.tr)</li>"
+            . "<li><strong>Klinik E-posta / Telefon:</strong> {$safeEmail} / {$safePhone}</li>"
+            . "<li><strong>Gönderen Kullanıcı:</strong> {$safeUser}</li>"
+            . "<li><strong>Kategori:</strong> {$safeCategory}</li>"
+            . "<li><strong>Öncelik:</strong> {$safePriority}</li>"
+            . "<li><strong>Tarih:</strong> {$sentAt}</li>"
+            . "</ul>"
+            . "<p><strong>Konu:</strong> {$safeSubject}</p>"
+            . "<p><strong>Açıklama:</strong><br>{$safeDesc}</p>";
+
+        $mailResult = $this->emailService->sendSystemMail(
+            'destek@globalpozitif.com.tr',
+            "[Pozitif Klinik Geliştirme Talebi] {$clinicName} — {$subject}",
+            $mailBody,
+            is_string($clinicEmail) ? $clinicEmail : null
+        );
+
+        if (!$mailResult->success) {
+            return $this->error($response, 'Talebiniz şu anda iletilemedi. Lütfen daha sonra tekrar deneyin.', 500);
+        }
+
+        $this->getLogger()->info('Clinic development request sent', [
+            'clinic_id' => $clinicId,
+            'category' => $category,
+            'priority' => $priority,
+            'subject' => $subject,
+        ]);
+
+        return $this->success($response, null, 'Geliştirme talebiniz destek ekibimize iletildi.');
     }
 }

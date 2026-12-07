@@ -77,6 +77,9 @@
                 <a href="{{ base_path }}/admin/logs" class="nav-link-custom {% if page == 'logs' %}active{% endif %}">
                     <i class="bi bi-clock-history"></i>İşlem Geçmişi
                 </a>
+                <a href="#" class="nav-link-custom" data-bs-toggle="modal" data-bs-target="#developmentRequestModal">
+                    <i class="bi bi-lightbulb"></i>Geliştirme Talebi
+                </a>
             </div>
         </nav>
     </aside>
@@ -109,6 +112,60 @@
             {% block content %}{% endblock %}
         </div>
     </main>
+
+    <!-- Geliştirme Talebi Modal -->
+    <div class="modal fade" id="developmentRequestModal" tabindex="-1" aria-labelledby="developmentRequestModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content border-0 shadow">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title" id="developmentRequestModalLabel">
+                        <i class="bi bi-lightbulb me-2"></i>Geliştirme &amp; Destek Talebi
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Kapat"></button>
+                </div>
+                <form id="developmentRequestForm">
+                    <div class="modal-body">
+                        <p class="text-muted small mb-3">
+                            Yeni özellik önerilerinizi, iyileştirme isteklerinizi veya karşılaştığınız teknik sorunları destek ekibimize doğrudan iletebilirsiniz.
+                        </p>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label class="form-label fw-semibold" for="devReqCategory">Kategori</label>
+                                <select class="form-select" id="devReqCategory" name="category">
+                                    <option value="Yeni Özellik">Yeni Özellik</option>
+                                    <option value="İyileştirme">İyileştirme</option>
+                                    <option value="Hata Bildirimi">Hata Bildirimi</option>
+                                    <option value="Diğer">Diğer</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label fw-semibold" for="devReqPriority">Öncelik</label>
+                                <select class="form-select" id="devReqPriority" name="priority">
+                                    <option value="Normal">Normal</option>
+                                    <option value="Yüksek">Yüksek</option>
+                                    <option value="Acil">Acil</option>
+                                </select>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label fw-semibold" for="devReqSubject">Talep Başlığı <span class="text-danger">*</span></label>
+                                <input type="text" class="form-control" id="devReqSubject" name="subject" required minlength="3" placeholder="Örn: Randevu ekranına toplu SMS butonu eklenmesi">
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label fw-semibold" for="devReqDescription">Açıklama <span class="text-danger">*</span></label>
+                                <textarea class="form-control" id="devReqDescription" name="description" rows="4" required minlength="10" placeholder="Talebinizi ve beklentinizi kısaca açıklayın..."></textarea>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer bg-light">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">İptal</button>
+                        <button type="submit" class="btn btn-primary" id="devReqSubmitBtn">
+                            <i class="bi bi-send me-1"></i>Talebi Gönder
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
 
     <!-- Bootstrap 5 JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
@@ -158,6 +215,40 @@
                         localStorage.removeItem('platform_token');
                         localStorage.removeItem('user_type');
                         window.location.href = '{{ base_path }}/admin/logout';
+                    }
+                });
+            }
+
+            // Development request form handler
+            const devReqForm = document.getElementById('developmentRequestForm');
+            if (devReqForm) {
+                devReqForm.addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const btn = document.getElementById('devReqSubmitBtn');
+                    const originalHtml = btn.innerHTML;
+                    btn.disabled = true;
+                    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Gönderiliyor...';
+
+                    const payload = {
+                        category: document.getElementById('devReqCategory').value,
+                        priority: document.getElementById('devReqPriority').value,
+                        subject: document.getElementById('devReqSubject').value.trim(),
+                        description: document.getElementById('devReqDescription').value.trim()
+                    };
+
+                    try {
+                        await api.post('/api/clinic/settings/development-request', payload);
+                        devReqForm.reset();
+                        const modalEl = document.getElementById('developmentRequestModal');
+                        const modalInstance = bootstrap.Modal.getInstance(modalEl);
+                        if (modalInstance) modalInstance.hide();
+                        Swal.fire('Gönderildi', 'Geliştirme talebiniz destek ekibimize başarıyla iletildi.', 'success');
+                    } catch (err) {
+                        const msg = typeof err === 'string' ? err : (err?.response?.data?.message || err?.message || 'Talep gönderilemedi.');
+                        Swal.fire('Hata', msg, 'error');
+                    } finally {
+                        btn.disabled = false;
+                        btn.innerHTML = originalHtml;
                     }
                 });
             }

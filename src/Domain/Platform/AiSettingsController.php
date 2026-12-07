@@ -49,6 +49,7 @@ class AiSettingsController extends BaseController
             unset($settings['api_key']);
             unset($settings['api_key_decrypted']);
             $settings['has_api_key'] = $hasKey;
+            $settings['provider'] = $settings['provider'] ?? 'globalpozitif';
         }
 
         return $this->success($response, $settings);
@@ -63,7 +64,8 @@ class AiSettingsController extends BaseController
         $body = $request->getParsedBody();
 
         $apiKey = $body['api_key'] ?? null;
-        $modelName = $body['model_name'] ?? 'gemini-2.5-flash';
+        $provider = $body['provider'] ?? 'globalpozitif';
+        $modelName = $body['model_name'] ?? 'gemini-flash';
         $systemPrompt = $body['system_prompt'] ?? '';
         $isActive = isset($body['is_active']) ? (bool) $body['is_active'] : true;
 
@@ -74,6 +76,7 @@ class AiSettingsController extends BaseController
         $this->aiSettingsRepository->saveSettings($apiKey, $modelName, $systemPrompt, $isActive);
 
         $this->getLogger()->info('AI settings updated by platform admin', [
+            'provider' => $provider,
             'model_name' => $modelName,
             'is_active' => $isActive
         ]);

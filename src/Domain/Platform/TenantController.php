@@ -8,6 +8,7 @@ use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
 use App\Core\Attributes\Middleware;
 use App\Core\BaseController;
+use App\Domain\Email\EmailService;
 use App\Middleware\PlatformAdminMiddleware;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -29,11 +30,16 @@ use Psr\Container\ContainerInterface;
 class TenantController extends BaseController
 {
     private TenantRepository $tenantRepository;
+    private EmailService $emailService;
 
-    public function __construct(ContainerInterface $container, TenantRepository $tenantRepository)
-    {
+    public function __construct(
+        ContainerInterface $container,
+        TenantRepository $tenantRepository,
+        EmailService $emailService
+    ) {
         parent::__construct($container);
         $this->tenantRepository = $tenantRepository;
+        $this->emailService = $emailService;
     }
 
     /**
@@ -68,6 +74,41 @@ class TenantController extends BaseController
                 ['name' => $name, 'domain_prefix' => $domain_prefix],
                 ['username' => $admin_username, 'password' => $admin_password]
             );
+
+            // Yeni klinik kaydını noreply adresimizden info@globalpozitif.com.tr'ye bildir
+            try {
+                $safeName = htmlspecialchars((string) $name, ENT_QUOTES, 'UTF-8');
+                $safePrefix = htmlspecialchars((string) $domain_prefix, ENT_QUOTES, 'UTF-8');
+                $safeAdmin = htmlspecialchars((string) $admin_username, ENT_QUOTES, 'UTF-8');
+                $createdAt = date('d.m.Y H:i:s');
+
+                $mailBody = "<h2>Yeni Klinik Kaydı Oluşturuldu</h2>"
+                    . "<p>Pozitif Klinik platformunda yeni bir klinik hesabı açılmıştır:</p>"
+                    . "<ul>"
+                    . "<li><strong>Klinik ID:</strong> {$clinicId}</li>"
+                    . "<li><strong>Klinik Adı:</strong> {$safeName}</li>"
+                    . "<li><strong>Alt Alan Adı:</strong> https://{$safePrefix}.pozitifklinik.tr</li>"
+                    . "<li><strong>Yönetici Kullanıcı:</strong> {$safeAdmin}</li>"
+                    . "<li><strong>Kayıt Tarihi:</strong> {$createdAt}</li>"
+                    . "</ul>";
+
+                $mailResult = $this->emailService->sendSystemMail(
+                    'info@globalpozitif.com.tr',
+                    "Yeni Klinik Kaydı: {$name}",
+                    $mailBody
+                );
+                if (!$mailResult->success) {
+                    $this->getLogger()->warning('New clinic notification email failed', [
+                        'clinic_id' => $clinicId,
+                        'error' => $mailResult->message,
+                    ]);
+                }
+            } catch (Throwable $mailErr) {
+                $this->getLogger()->error('New clinic notification email exception', [
+                    'clinic_id' => $clinicId,
+                    'error' => $mailErr->getMessage(),
+                ]);
+            }
 
             return $this->createdResponse($response, [
                 'clinic_id' => $clinicId,

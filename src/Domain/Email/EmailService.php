@@ -148,6 +148,85 @@ class EmailService
     }
 
     /**
+     * Platform/Sistem bildirim e-postası gönderir (noreply@globalpozitif.com.tr üzerinden).
+     */
+    public function sendSystemMail(
+        string $toEmail,
+        string $subject,
+        string $body,
+        ?string $replyTo = null
+    ): EmailResult {
+        $configSource = 'system';
+        try {
+            $config = $this->getSystemMailConfig();
+            $mail = $this->createMailer($config);
+            $mail->addAddress($toEmail);
+
+            if (!empty($replyTo) && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
+                $mail->addReplyTo($replyTo);
+            }
+
+            $mail->Subject = $subject;
+            $mail->Body = $body;
+            $mail->isHTML(true);
+            $mail->AltBody = strip_tags($body);
+
+            $mail->send();
+
+            $this->logEmail(0, $toEmail, $subject, $body, 'sent', null, $configSource);
+            $this->logger?->info('System notification email sent', [
+                'to' => $toEmail,
+                'subject' => $subject,
+            ]);
+
+            return new EmailResult(
+                success: true,
+                message: 'Sistem bildirimi e-postası gönderildi',
+                configSource: $configSource
+            );
+        } catch (\Throwable $e) {
+            $errorMessage = $e->getMessage();
+            $this->logEmail(0, $toEmail, $subject, $body, 'failed', $errorMessage, $configSource);
+            $this->logger?->error('System notification email failed', [
+                'to' => $toEmail,
+                'subject' => $subject,
+                'error' => $errorMessage,
+            ]);
+
+            return new EmailResult(
+                success: false,
+                message: 'Sistem e-postası gönderilemedi: ' . $errorMessage,
+                configSource: $configSource,
+                errorCode: (int) $e->getCode()
+            );
+        }
+    }
+
+    /**
+     * Sistem bildirimleri için SMTP yapılandırmasını (.env) getirir.
+     */
+    private function getSystemMailConfig(): array
+    {
+        $host = $_ENV['SYSTEM_MAIL_SMTP_HOST'] ?? $_ENV['MAIL_SMTP_HOST'] ?? 'mail.globalpozitif.com.tr';
+        $port = (int) ($_ENV['SYSTEM_MAIL_SMTP_PORT'] ?? $_ENV['MAIL_SMTP_PORT'] ?? 465);
+        $user = $_ENV['SYSTEM_MAIL_SMTP_USER'] ?? $_ENV['MAIL_SMTP_USER'] ?? 'noreply@globalpozitif.com.tr';
+        $pass = $_ENV['SYSTEM_MAIL_SMTP_PASS'] ?? $_ENV['MAIL_SMTP_PASS'] ?? '';
+        $enc = $_ENV['SYSTEM_MAIL_SMTP_ENCRYPTION'] ?? $_ENV['MAIL_SMTP_ENCRYPTION'] ?? 'ssl';
+        $fromEmail = $_ENV['SYSTEM_MAIL_FROM_EMAIL'] ?? 'noreply@globalpozitif.com.tr';
+        $fromName = $_ENV['SYSTEM_MAIL_FROM_NAME'] ?? 'Pozitif Klinik';
+
+        return [
+            'host' => $host,
+            'port' => $port,
+            'username' => $user,
+            'password' => $pass,
+            'encryption' => $enc,
+            'from_email' => $fromEmail,
+            'from_name' => $fromName,
+        ];
+    }
+
+    /**
      * Veritabanından klinik SMTP ayarlarını getirir
      */
     private function getTenantConfig(int $clinicId): ?array

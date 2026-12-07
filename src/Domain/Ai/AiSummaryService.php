@@ -40,6 +40,8 @@ class AiSummaryService
         $apiKey = $settings['api_key_decrypted'];
         $modelName = $settings['model_name'];
         $systemPrompt = $settings['system_prompt'];
+        $provider = $settings['provider'] ?? (str_starts_with($apiKey, 'sk-') ? 'globalpozitif' : 'gemini');
+        $apiEndpoint = $settings['api_endpoint'] ?? 'https://ai-gateway.globalpozitif.com.tr/v1/chat/completions';
 
         // 2. Hasta Verisini Çek (PII İçermemeli)
         $patient = $this->patientRepo->findById($clinicId, $patientId);
@@ -123,7 +125,11 @@ class AiSummaryService
 
         // 6. API İstek
         try {
-            $generatedText = $this->callGeminiApi($apiKey, $modelName, $systemPrompt, $promptContext);
+            if ($provider === 'globalpozitif') {
+                $generatedText = $this->callGlobalPozitifApi($apiKey, $modelName, $systemPrompt, $promptContext, $apiEndpoint);
+            } else {
+                $generatedText = $this->callGeminiApi($apiKey, $modelName, $systemPrompt, $promptContext);
+            }
 
             // JSON'dan HTML içeriğini ayıkla
             $summaryContent = $generatedText;
@@ -155,6 +161,60 @@ class AiSummaryService
             $this->logger->error("AI Summary Error: " . $e->getMessage());
             return ['success' => false, 'message' => 'Yapay zeka servisiyle iletişim sırasında bir hata oluştu: ' . $e->getMessage()];
         }
+    }
+
+    /**
+     * Global Pozitif AI Gateway (OpenAI uyumlu) API'sine cURL ile bağlanıp sonucu döner.
+     */
+    private function callGlobalPozitifApi(
+        string $apiKey,
+        string $modelName,
+        string $systemPrompt,
+        string $userPrompt,
+        string $endpoint = 'https://ai-gateway.globalpozitif.com.tr/v1/chat/completions'
+    ): string {
+        $payload = [
+            'model' => $modelName,
+            'messages' => [
+                ['role' => 'system', 'content' => $systemPrompt],
+                ['role' => 'user', 'content' => $userPrompt],
+            ],
+            'temperature' => 0.2,
+            'max_tokens' => 8192,
+        ];
+
+        $ch = curl_init($endpoint);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload, JSON_UNESCAPED_UNICODE));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Authorization: Bearer ' . $apiKey,
+            'Content-Type: application/json',
+        ]);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 45);
+
+        $response = curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $error = curl_error($ch);
+        curl_close($ch);
+
+        if ($error) {
+            throw new Exception("Global Pozitif AI cURL Error: " . $error);
+        }
+
+        $decoded = json_decode((string) $response, true);
+
+        if ($httpCode !== 200) {
+            $errMsg = $decoded['error']['message'] ?? 'Bilinmeyen Gateway Hatası';
+            throw new Exception("Global Pozitif AI Error ({$httpCode}): " . $errMsg);
+        }
+
+        $content = $decoded['choices'][0]['message']['content'] ?? null;
+        if (!is_string($content) || trim($content) === '') {
+            throw new Exception("Global Pozitif AI Gateway'den beklenen metin geri dönmedi.");
+        }
+
+        return $content;
     }
 
     /**

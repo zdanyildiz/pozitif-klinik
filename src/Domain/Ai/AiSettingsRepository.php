@@ -26,8 +26,23 @@ class AiSettingsRepository
 
         $settings = $this->db->fetch($sql);
 
-        if ($settings && !empty($settings['api_key'])) {
-            $settings['api_key_decrypted'] = $this->crypto->decrypt($settings['api_key']);
+        if ($settings) {
+            if (!empty($settings['api_key'])) {
+                $settings['api_key_decrypted'] = $this->crypto->decrypt($settings['api_key']);
+            }
+            $decrypted = $settings['api_key_decrypted'] ?? '';
+            $envProvider = $_ENV['AI_PROVIDER'] ?? $_SERVER['AI_PROVIDER'] ?? getenv('AI_PROVIDER') ?: '';
+            if (!empty($decrypted) && str_starts_with($decrypted, 'sk-')) {
+                $settings['provider'] = 'globalpozitif';
+            } elseif (!empty($envProvider)) {
+                $settings['provider'] = $envProvider;
+            } else {
+                $settings['provider'] = 'gemini';
+            }
+            $settings['api_endpoint'] = $_ENV['AI_GATEWAY_ENDPOINT']
+                ?? $_SERVER['AI_GATEWAY_ENDPOINT']
+                ?? getenv('AI_GATEWAY_ENDPOINT')
+                ?: 'https://ai-gateway.globalpozitif.com.tr/v1/chat/completions';
         }
 
         return $settings ?: null;
