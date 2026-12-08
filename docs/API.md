@@ -78,7 +78,7 @@ Klinik kullanıcısının sisteme giriş yapmasını ve JWT almasını sağlar. 
   "status": true,
   "message": "Giriş başarılı",
   "data": {
-    "token": "eyJhbGciOiJIUzI1NiJ..."
+    "token": "<jwt-token>"
   }
 }
 ```
@@ -115,7 +115,7 @@ Platform yöneticisinin (root) sisteme giriş yapmasını sağlar.
   "status": true,
   "message": "Giriş başarılı",
   "data": {
-    "access_token": "eyJhbGciOiJIUzI1NiJ...",
+    "access_token": "<jwt-access-token>",
     "token_type": "Bearer",
     "expires_in": 43200
   }
