@@ -23,6 +23,26 @@ class PaymentRepository
      */
     public function create(int $clinicId, array $data): int
     {
+        $patientId = (int) ($data['patient_id'] ?? 0);
+        $patient = $this->db->fetch(
+            "SELECT id FROM ptn_cards WHERE clinic_id = ? AND id = ?",
+            [$clinicId, $patientId]
+        );
+        if (!$patient) {
+            throw new \InvalidArgumentException('Hasta bu kliniğe ait değil veya bulunamadı.');
+        }
+
+        $appointmentId = !empty($data['appointment_id']) ? (int) $data['appointment_id'] : null;
+        if ($appointmentId !== null) {
+            $appointment = $this->db->fetch(
+                "SELECT id, patient_id FROM cln_appointments WHERE clinic_id = ? AND id = ?",
+                [$clinicId, $appointmentId]
+            );
+            if (!$appointment || (int) $appointment['patient_id'] !== $patientId) {
+                throw new \InvalidArgumentException('Randevu bu kliniğe veya hastaya ait değil.');
+            }
+        }
+
         $sql = "INSERT INTO cln_payments (
                     clinic_id, patient_id, appointment_id, payment_type, 
                     amount, currency, payment_date, notes, status, created_by
@@ -30,8 +50,8 @@ class PaymentRepository
 
         $this->db->query($sql, [
             $clinicId,
-            $data['patient_id'],
-            $data['appointment_id'] ?? null,
+            $patientId,
+            $appointmentId,
             $data['payment_type'],
             $data['amount'],
             $data['currency'] ?? 'TRY',
@@ -43,8 +63,8 @@ class PaymentRepository
 
         $paymentId = (int) $this->db->getConnection()->lastInsertId();
 
-        if (!empty($data['appointment_id'])) {
-            $this->updateAppointmentPaymentStatus((int) $data['appointment_id']);
+        if ($appointmentId !== null) {
+            $this->updateAppointmentPaymentStatus($clinicId, $appointmentId);
         }
 
         return $paymentId;
@@ -68,7 +88,7 @@ class PaymentRepository
 
         // Benzersiz randevu ID'lerini al ve her biri için ödeme durumunu güncelle
         foreach (array_unique($appointmentIdsToUpdate) as $appId) {
-            $this->updateAppointmentPaymentStatus($appId);
+            $this->updateAppointmentPaymentStatus($clinicId, $appId);
         }
 
         return $ids;
@@ -77,15 +97,29 @@ class PaymentRepository
     /**
      * Randevunun ödeme durumunu hesaplar ve günceller.
      */
-    public function updateAppointmentPaymentStatus(int $appointmentId): void
+    public function updateAppointmentPaymentStatus(int $clinicId, int $appointmentId): void
     {
-        // 1. Toplam Borç
-        $debtSql = "SELECT SUM(total_price) as total FROM cln_appointment_items WHERE appointment_id = ?";
-        $debt = (float) ($this->db->fetch($debtSql, [$appointmentId])['total'] ?? 0);
+        $appointment = $this->db->fetch(
+            "SELECT id, general_discount_amount FROM cln_appointments WHERE clinic_id = ? AND id = ?",
+            [$clinicId, $appointmentId]
+        );
+        if (!$appointment) {
+            return;
+        }
+
+        // 1. Toplam Borç (Kalem indirimleri ve genel indirim düşülerek)
+        $debtSql = "SELECT COALESCE(SUM(total_price - COALESCE(discount_amount, 0)), 0) as total
+                    FROM cln_appointment_items
+                    WHERE clinic_id = ? AND appointment_id = ?";
+        $itemsNet = (float) ($this->db->fetch($debtSql, [$clinicId, $appointmentId])['total'] ?? 0);
+        $generalDiscount = (float) ($appointment['general_discount_amount'] ?? 0);
+        $debt = max(0.0, $itemsNet - $generalDiscount);
 
         // 2. Toplam Ödeme
-        $paidSql = "SELECT SUM(amount) as total FROM cln_payments WHERE appointment_id = ? AND status = 'completed'";
-        $paid = (float) ($this->db->fetch($paidSql, [$appointmentId])['total'] ?? 0);
+        $paidSql = "SELECT COALESCE(SUM(amount), 0) as total
+                    FROM cln_payments
+                    WHERE clinic_id = ? AND appointment_id = ? AND status = 'completed'";
+        $paid = (float) ($this->db->fetch($paidSql, [$clinicId, $appointmentId])['total'] ?? 0);
 
         // 3. Statü Belirle
         $status = 'unpaid';
@@ -97,14 +131,26 @@ class PaymentRepository
             }
         }
 
-        // 4. Güncelle
-        // 4. Güncelle
+        // 4. Güncelle (Muayenesi olup epikrizi olmayan randevu otomatik completed yapılmaz)
+        $canComplete = false;
         if ($status === 'paid') {
-            $updateSql = "UPDATE cln_appointments SET payment_status = ?, status = 'completed' WHERE id = ?";
-        } else {
-            $updateSql = "UPDATE cln_appointments SET payment_status = ? WHERE id = ?";
+            $completionCheck = $this->db->fetch(
+                "SELECT
+                    (SELECT COUNT(*) FROM cln_examinations WHERE clinic_id = ? AND appointment_id = ?) as examination_count,
+                    (SELECT COUNT(*) FROM cln_patient_documents WHERE clinic_id = ? AND appointment_id = ? AND document_type = 'epicrisis') as epicrisis_count",
+                [$clinicId, $appointmentId, $clinicId, $appointmentId]
+            );
+            $hasExam = ((int) ($completionCheck['examination_count'] ?? 0)) > 0;
+            $hasEpicrisis = ((int) ($completionCheck['epicrisis_count'] ?? 0)) > 0;
+            $canComplete = !$hasExam || $hasEpicrisis;
         }
-        $this->db->query($updateSql, [$status, $appointmentId]);
+
+        if ($status === 'paid' && $canComplete) {
+            $updateSql = "UPDATE cln_appointments SET payment_status = ?, status = 'completed' WHERE clinic_id = ? AND id = ?";
+        } else {
+            $updateSql = "UPDATE cln_appointments SET payment_status = ? WHERE clinic_id = ? AND id = ?";
+        }
+        $this->db->query($updateSql, [$status, $clinicId, $appointmentId]);
     }
 
     /**
@@ -120,7 +166,7 @@ class PaymentRepository
         $this->db->query($updateSql, [$clinicId, $paymentId]);
 
         if ($payment && !empty($payment['appointment_id'])) {
-            $this->updateAppointmentPaymentStatus((int) $payment['appointment_id']);
+            $this->updateAppointmentPaymentStatus($clinicId, (int) $payment['appointment_id']);
         }
 
         return true;
@@ -518,8 +564,8 @@ class PaymentRepository
     public function getTransactionDetailWithServices(int $clinicId, int $appointmentId, ?string $paymentDate = null): array
     {
         // Önce referans randevuyu bul ki tarih ve hastayı bilelim
-        $refSql = "SELECT patient_id, DATE(appointment_date) as app_date FROM cln_appointments WHERE id = ?";
-        $ref = $this->db->fetch($refSql, [$appointmentId]);
+        $refSql = "SELECT patient_id, DATE(appointment_date) as app_date FROM cln_appointments WHERE clinic_id = ? AND id = ?";
+        $ref = $this->db->fetch($refSql, [$clinicId, $appointmentId]);
 
         if (!$ref)
             return ['services' => [], 'payments' => [], 'summary' => []];

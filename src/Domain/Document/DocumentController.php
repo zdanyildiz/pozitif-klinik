@@ -258,6 +258,7 @@ class DocumentController extends BaseController
 
             return $response
                 ->withHeader('Content-Type', 'application/pdf')
+                ->withHeader('X-Content-Type-Options', 'nosniff')
                 ->withHeader('Content-Disposition', 'inline; filename="' . basename($absolutePath) . '"')
                 ->withHeader('Content-Length', (string) $fileSize)
                 ->withBody($stream);

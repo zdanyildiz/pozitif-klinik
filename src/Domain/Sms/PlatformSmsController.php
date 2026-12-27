@@ -203,8 +203,10 @@ class PlatformSmsController extends BaseController
                 return $this->error($response, 'Test için yapılandırma bilgisi bulunamadı. Lütfen formu doldurun veya ayarları kaydedin.', 400);
             }
 
-            // Template + Kullanıcı değerlerini birleştir
-            $fullConfig = array_merge($templateConfig, $formConfig);
+            // Template + Kullanıcı değerlerini güvenli birleştir (şablon alanları ezilemez)
+            $fullConfig = !empty($templateConfig)
+                ? $this->service->mergeWithTemplateConfig($templateConfig, $formConfig)
+                : $formConfig;
 
             $success = $this->service->testConnection(
                 $provider['driver_key'],

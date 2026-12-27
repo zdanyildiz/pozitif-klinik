@@ -53,8 +53,9 @@ class GenericHttpDriver implements SmsDriverInterface
             }
         }
 
-        // 1. URL Replace
+        // 1. URL Replace + SSRF Koruması
         $finalUrl = strtr($url, $vars);
+        $this->validateOutboundUrl($finalUrl, $url);
 
         // 2. Headers Hazırla
         $headers = [];
@@ -82,7 +83,7 @@ class GenericHttpDriver implements SmsDriverInterface
         // Eğer metod GET ise body olmaz, query string olur (URL'de halledilmeli)
         // Eğer POST/PUT ise body template işlenir.
         $finalBody = '';
-        if (in_array($method, ['POST', 'PUT', 'PATCH'])) {
+        if (in_array($method, ['POST', 'PUT', 'PATCH'], true)) {
             $finalBody = strtr($bodyTemplate, $vars);
         }
 
@@ -92,6 +93,9 @@ class GenericHttpDriver implements SmsDriverInterface
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+        curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
 
         if (!empty($headers)) {
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
@@ -106,9 +110,10 @@ class GenericHttpDriver implements SmsDriverInterface
         $error = curl_error($ch);
         curl_close($ch);
 
-        // Debug Log - Proje köküne yazalım
-        $debugInfo = date('[Y-m-d H:i:s]') . " SMS DEBUG: URL: $finalUrl | HTTP: $httpCode | Error: $error | Response: " . ($response ?: 'EMPTY') . PHP_EOL;
-        file_put_contents(__DIR__ . '/../../../../var/logs/sms_debug.log', $debugInfo, FILE_APPEND);
+        // Debug Log - Kimlik bilgileri/query/token/body sızdırmadan yalnızca güvenli uç bilgisi yazılır
+        $safeEndpoint = $this->sanitizeUrlForLog($finalUrl);
+        $debugInfo = date('[Y-m-d H:i:s]') . " SMS DEBUG: Endpoint: $safeEndpoint | HTTP: $httpCode | Error: " . ($error ?: 'none') . PHP_EOL;
+        @file_put_contents(__DIR__ . '/../../../../var/logs/sms_debug.log', $debugInfo, FILE_APPEND);
 
         if ($error) {
             throw new RuntimeException("Generic HTTP Error: " . $error);
@@ -117,7 +122,7 @@ class GenericHttpDriver implements SmsDriverInterface
         if ($httpCode >= 200 && $httpCode < 300) {
             // Özel Durum: Bazı Türk SMS sağlayıcıları (BizimSMS gibi) HTTP 200 dönüp 
             // body içinde "87", "01" gibi hata kodları verebilir.
-            $trimmedResponse = trim($response);
+            $trimmedResponse = trim((string) $response);
             if (ctype_digit($trimmedResponse) && strlen($trimmedResponse) <= 3) {
                 $errorCode = (int) $trimmedResponse;
                 $errorMessage = match ($errorCode) {
@@ -132,6 +137,127 @@ class GenericHttpDriver implements SmsDriverInterface
             return true;
         }
 
-        throw new RuntimeException("API returned HTTP $httpCode: " . ($response ? substr($response, 0, 200) : 'No Response'));
+        throw new RuntimeException("API returned HTTP $httpCode");
+    }
+
+    /**
+     * Dışa giden SMS webhook/API URL'sini SSRF'ye karşı doğrular:
+     * Yalnızca HTTPS ve genel (public) IP'lere çözümlenen hedeflere izin verir.
+     */
+    private function validateOutboundUrl(string $finalUrl, string $templateUrl): void
+    {
+        $parts = parse_url($finalUrl);
+        if (!is_array($parts)) {
+            throw new RuntimeException("Generic Driver: Geçersiz hedef URL.");
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if ($scheme !== 'https') {
+            throw new RuntimeException("Generic Driver: Yalnızca HTTPS URL'lere izin verilir.");
+        }
+
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+        if ($host === '') {
+            throw new RuntimeException("Generic Driver: Geçersiz hedef alan adı.");
+        }
+
+        // Şablon URL'si sabit bir host tanımlıyorsa, değişken enjeksiyonuyla host değiştirilemez
+        $templateParts = parse_url($templateUrl);
+        $templateHost = is_array($templateParts) ? strtolower(trim((string) ($templateParts['host'] ?? ''), '[]')) : '';
+        if ($templateHost !== '' && !str_contains($templateHost, '{{') && $host !== $templateHost) {
+            throw new RuntimeException("Generic Driver: Hedef alan adı şablon ile uyuşmuyor.");
+        }
+
+        if (
+            $host === 'localhost'
+            || str_ends_with($host, '.localhost')
+            || str_ends_with($host, '.local')
+            || str_ends_with($host, '.internal')
+        ) {
+            throw new RuntimeException("Generic Driver: Yerel hedeflere erişim engellendi.");
+        }
+
+        $ips = [];
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            $ips[] = $host;
+        } else {
+            $ipv4s = @gethostbynamel($host);
+            if (is_array($ipv4s)) {
+                $ips = array_merge($ips, $ipv4s);
+            }
+            if (function_exists('dns_get_record')) {
+                $aaaaRecords = @dns_get_record($host, DNS_AAAA);
+                if (is_array($aaaaRecords)) {
+                    foreach ($aaaaRecords as $rec) {
+                        if (!empty($rec['ipv6'])) {
+                            $ips[] = $rec['ipv6'];
+                        }
+                    }
+                }
+            }
+        }
+
+        $ips = array_values(array_unique($ips));
+        if (empty($ips)) {
+            throw new RuntimeException("Generic Driver: Hedef alan adı çözümlenemedi.");
+        }
+
+        foreach ($ips as $ip) {
+            if (!$this->isPublicIp($ip)) {
+                throw new RuntimeException("Generic Driver: Özel veya dahili ağ adreslerine erişim engellendi.");
+            }
+        }
+    }
+
+    /**
+     * IP adresinin halka açık (public) yönlendirilebilir bir adres olduğunu doğrular.
+     */
+    private function isPublicIp(string $ip): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return false;
+        }
+
+        // CGNAT 100.64.0.0/10 kontrolü
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $long = ip2long($ip);
+            if ($long === false) {
+                return false;
+            }
+            $cgnatStart = ip2long('100.64.0.0');
+            $cgnatEnd = ip2long('100.127.255.255');
+            if ($long >= $cgnatStart && $long <= $cgnatEnd) {
+                return false;
+            }
+        }
+
+        // IPv4-mapped IPv6 (::ffff:x.x.x.x) kontrolü
+        if (stripos($ip, '::ffff:') === 0) {
+            $mappedV4 = substr($ip, 7);
+            if (filter_var($mappedV4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                return $this->isPublicIp($mappedV4);
+            }
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Log çıktısı için URL'den kullanıcı bilgisi ve query parametrelerini temizler.
+     */
+    private function sanitizeUrlForLog(string $url): string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return '[redacted]';
+        }
+
+        $scheme = $parts['scheme'] ?? 'https';
+        $host = $parts['host'];
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        $path = $parts['path'] ?? '/';
+
+        return "{$scheme}://{$host}{$port}{$path}";
     }
 }

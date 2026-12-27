@@ -30,7 +30,15 @@ return [
             'name' => 'pozitif-klinik',
             'path' => __DIR__ . '/../var/logs', // Logların birikeceği yer
             'filename' => 'app.log',
-            'level' => ($_ENV['LOG_LEVEL'] ?? 'DEBUG') === 'DEBUG' ? \Monolog\Level::Debug : \Monolog\Level::Error,
+            'level' => match (strtoupper((string) ($_ENV['LOG_LEVEL'] ?? 'WARNING'))) {
+                'DEBUG' => \Monolog\Level::Debug,
+                'INFO' => \Monolog\Level::Info,
+                'NOTICE' => \Monolog\Level::Notice,
+                'WARNING' => \Monolog\Level::Warning,
+                'ERROR' => \Monolog\Level::Error,
+                'CRITICAL' => \Monolog\Level::Critical,
+                default => \Monolog\Level::Warning,
+            },
         ],
         'version' => time(), // Her deploy/restartta cache bust için timestamp kullanıyoruz (Geliştirme Modu)
     ],

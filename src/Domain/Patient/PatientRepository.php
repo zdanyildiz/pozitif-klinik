@@ -139,6 +139,14 @@ class PatientRepository
      */
     public function update(int $clinicId, int $patientId, array $data): bool
     {
+        $existing = $this->db->fetch(
+            "SELECT id FROM ptn_cards WHERE clinic_id = ? AND id = ?",
+            [$clinicId, $patientId]
+        );
+        if (!$existing) {
+            return false;
+        }
+
         $sql = "UPDATE ptn_cards SET 
                     tc_no = ?, name = ?, phone = ?, 
                     email = ?, birth_date = ?, gender = ?, blood_type = ?,
@@ -277,6 +285,9 @@ class PatientRepository
     public function delete(int $clinicId, int $patientId, ?int $userId = null): bool
     {
         $oldPatient = $this->findById($clinicId, $patientId);
+        if (!$oldPatient) {
+            return false;
+        }
 
         // Önce blind indexleri temizle
         $this->db->query("DELETE FROM search_index WHERE table_name = 'ptn_cards' AND record_id = ?", [$patientId]);
@@ -284,18 +295,16 @@ class PatientRepository
         $sql = "DELETE FROM ptn_cards WHERE clinic_id = ? AND id = ?";
         $this->db->query($sql, [$clinicId, $patientId]);
 
-        if ($oldPatient) {
-            $this->logger->log(
-                clinicId: $clinicId,
-                action: 'PATIENT_DELETE',
-                module: 'PATIENT',
-                userId: $userId,
-                recordId: $patientId,
-                recordType: 'Patient',
-                oldValues: $oldPatient,
-                description: "{$oldPatient['name']} isimli hasta kalıcı olarak silindi."
-            );
-        }
+        $this->logger->log(
+            clinicId: $clinicId,
+            action: 'PATIENT_DELETE',
+            module: 'PATIENT',
+            userId: $userId,
+            recordId: $patientId,
+            recordType: 'Patient',
+            oldValues: $oldPatient,
+            description: "{$oldPatient['name']} isimli hasta kalıcı olarak silindi."
+        );
 
         return true;
     }

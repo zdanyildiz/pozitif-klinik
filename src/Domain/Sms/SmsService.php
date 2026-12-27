@@ -12,6 +12,8 @@ use RuntimeException;
 
 class SmsService
 {
+    private const PROTECTED_TEMPLATE_KEYS = ['url', 'method', 'headers', 'body_template'];
+
     private SmsRepository $repository;
     private CryptoService $crypto;
 
@@ -55,10 +57,11 @@ class SmsService
         }
 
         // Merge with Template Config if available (for Provider Builder)
+        // Kullanıcı yapılandırması şablonun url/method/headers/body_template alanlarını asla ezemez
         if (!empty($settings['template_config'])) {
             $templateConfig = json_decode($settings['template_config'], true);
             if (is_array($templateConfig)) {
-                $config = array_merge($templateConfig, $config);
+                $config = $this->mergeWithTemplateConfig($templateConfig, $config);
             }
         }
 
@@ -154,18 +157,60 @@ class SmsService
      */
     public function saveSettings(int $clinicId, int $providerId, array $configData): void
     {
+        $provider = $this->repository->getProvider($providerId);
+        if (!$provider || (int) ($provider['is_active'] ?? 0) !== 1) {
+            throw new RuntimeException("Geçersiz veya pasif SMS sağlayıcısı.");
+        }
+
+        $templateConfig = !empty($provider['template_config'])
+            ? json_decode((string) $provider['template_config'], true)
+            : [];
+        $configSchema = !empty($provider['config_schema'])
+            ? json_decode((string) $provider['config_schema'], true)
+            : [];
+
+        $allowedKeys = [];
+        if (is_array($configSchema)) {
+            foreach ($configSchema as $field) {
+                if (is_array($field) && !empty($field['key']) && is_string($field['key'])) {
+                    $allowedKeys[] = $field['key'];
+                }
+            }
+        }
+
+        $hasTemplate = is_array($templateConfig) && !empty($templateConfig);
+        $sanitizedConfig = [];
+        foreach ($configData as $key => $value) {
+            if (!is_string($key)) {
+                continue;
+            }
+            if ($hasTemplate && (in_array($key, self::PROTECTED_TEMPLATE_KEYS, true) || array_key_exists($key, $templateConfig))) {
+                continue;
+            }
+            if (!empty($allowedKeys) && !in_array($key, $allowedKeys, true)) {
+                continue;
+            }
+            $sanitizedConfig[$key] = $value;
+        }
+
         // 1. Mevcut ayarları al
         $existing = $this->repository->getClinicSettings($clinicId);
-        $finalConfig = $configData;
+        $finalConfig = $sanitizedConfig;
 
         // 2. Eğer mevcut ayar varsa ve provider aynıysa merge yap
         if ($existing && (int) $existing['provider_id'] === $providerId) {
             $decryptedJson = $this->crypto->decrypt($existing['config_data']);
-            $oldConfig = json_decode($decryptedJson, true) ?: [];
+            $oldConfig = json_decode((string) $decryptedJson, true) ?: [];
 
-            // Eğer yeni veri boşsa eskisini koru
+            // Eğer yeni veri boşsa eskisini koru (korumalı alanları sızdırmadan)
             foreach ($oldConfig as $key => $value) {
-                if (!isset($configData[$key]) || $configData[$key] === '') {
+                if ($hasTemplate && (in_array($key, self::PROTECTED_TEMPLATE_KEYS, true) || array_key_exists($key, $templateConfig))) {
+                    continue;
+                }
+                if (!empty($allowedKeys) && !in_array($key, $allowedKeys, true)) {
+                    continue;
+                }
+                if (!isset($sanitizedConfig[$key]) || $sanitizedConfig[$key] === '') {
                     $finalConfig[$key] = $value;
                 }
             }
@@ -178,6 +223,19 @@ class SmsService
 
         $encrypted = $this->crypto->encrypt($json);
         $this->repository->saveClinicSettings($clinicId, $providerId, $encrypted);
+    }
+
+    /**
+     * Şablon konfigürasyonu ile kullanıcı parametrelerini güvenli birleştirir.
+     * Şablon tanımlı ulaşım anahtarları (url, method, headers, body_template) asla kullanıcı tarafından ezilemez.
+     */
+    public function mergeWithTemplateConfig(array $templateConfig, array $userConfig): array
+    {
+        foreach (self::PROTECTED_TEMPLATE_KEYS as $protectedKey) {
+            unset($userConfig[$protectedKey]);
+        }
+
+        return array_merge($userConfig, $templateConfig);
     }
 
     /**

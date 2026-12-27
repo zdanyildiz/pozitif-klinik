@@ -16,6 +16,28 @@ use InvalidArgumentException;
  */
 class StorageService
 {
+    public const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
+
+    /**
+     * İzin verilen uzantılar ve sunucu taraflı (finfo) MIME eşleşmeleri.
+     * PHP/HTML/SVG/JS/EXE ve benzeri çalıştırılabilir/aktif türler kesinlikle reddedilir.
+     *
+     * @var array<string, list<string>>
+     */
+    private const ALLOWED_EXTENSIONS = [
+        'pdf' => ['application/pdf'],
+        'jpg' => ['image/jpeg'],
+        'jpeg' => ['image/jpeg'],
+        'png' => ['image/png'],
+        'webp' => ['image/webp'],
+        'doc' => ['application/msword', 'application/vnd.ms-office', 'application/x-ole-storage', 'application/CDFV2'],
+        'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip'],
+        'xls' => ['application/vnd.ms-excel', 'application/vnd.ms-office', 'application/x-ole-storage', 'application/CDFV2'],
+        'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'],
+        'txt' => ['text/plain'],
+        'csv' => ['text/plain', 'text/csv', 'application/csv'],
+    ];
+
     private string $basePath;
 
     public function __construct(string $basePath = null)
@@ -29,7 +51,7 @@ class StorageService
 
         // Kök dizin kontrolü
         if (!is_dir($this->basePath)) {
-            if (!@mkdir($this->basePath, 0777, true) && !is_dir($this->basePath)) {
+            if (!@mkdir($this->basePath, 0750, true) && !is_dir($this->basePath)) {
                 // Kritik hata, ama constructor içinde throw etmek yerine 
                 // metodlarda kontrol etmek daha güvenli olabilir.
             }
@@ -94,11 +116,21 @@ class StorageService
             throw new RuntimeException('Dosya yükleme hatası: ' . $file->getError());
         }
 
+        $reportedSize = (int) ($file->getSize() ?? 0);
+        if ($reportedSize <= 0 || $reportedSize > self::MAX_FILE_SIZE) {
+            throw new InvalidArgumentException('Dosya boyutu geçersiz veya 15 MB sınırını aşıyor.');
+        }
+
+        $originalName = (string) ($file->getClientFilename() ?? '');
+        $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+        if ($extension === '' || !isset(self::ALLOWED_EXTENSIONS[$extension])) {
+            throw new InvalidArgumentException('Desteklenmeyen dosya türü: .' . ($extension ?: 'yok'));
+        }
+
         $targetDir = $this->basePath . '/' . $relativeDir;
         $this->ensureDirectory($targetDir);
 
-        // Güvenli hash dosya adı
-        $extension = pathinfo($file->getClientFilename(), PATHINFO_EXTENSION);
+        // Güvenli rastgele dosya adı (yalnızca izinli uzantı kullanılır)
         $fileName = bin2hex(random_bytes(16)) . '.' . $extension;
         $targetPath = $targetDir . '/' . $fileName;
 
@@ -108,10 +140,26 @@ class StorageService
             throw new RuntimeException('Dosya taşınamadı: ' . $e->getMessage());
         }
 
+        $actualSize = @filesize($targetPath);
+        if ($actualSize === false || $actualSize <= 0 || $actualSize > self::MAX_FILE_SIZE) {
+            @unlink($targetPath);
+            throw new InvalidArgumentException('Dosya boyutu geçersiz veya 15 MB sınırını aşıyor.');
+        }
+
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $detectedMime = $finfo->file($targetPath);
+        if (!is_string($detectedMime) || !in_array($detectedMime, self::ALLOWED_EXTENSIONS[$extension], true)) {
+            @unlink($targetPath);
+            throw new InvalidArgumentException('Dosya içeriği uzantısı ile uyuşmuyor veya izin verilmiyor.');
+        }
+
+        @chmod($targetPath, 0640);
+
         return [
             'path' => $relativeDir . '/' . $fileName,
             'hash' => hash_file('sha256', $targetPath),
-            'size' => (int) $file->getSize()
+            'size' => (int) $actualSize,
+            'mime_type' => $detectedMime,
         ];
     }
 
@@ -124,14 +172,14 @@ class StorageService
             return;
         }
 
-        if (!mkdir($path, 0777, true) && !is_dir($path)) {
+        if (!mkdir($path, 0750, true) && !is_dir($path)) {
             $error = error_get_last();
             $msg = $error ? $error['message'] : 'Bilinmeyen hata';
             throw new RuntimeException('Klasör oluşturulamadı (' . $msg . '): ' . $path);
         }
 
         // Umask'tan etkilenmemesi için manuel chmod
-        @chmod($path, 0777);
+        @chmod($path, 0750);
     }
 
     /**

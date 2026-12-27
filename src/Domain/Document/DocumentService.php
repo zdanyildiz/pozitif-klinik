@@ -158,7 +158,7 @@ class DocumentService
     {
         // 1. Şablonu al
         if ($templateId) {
-            $template = $this->documentRepo->getTemplateById($templateId);
+            $template = $this->documentRepo->getTemplateById($templateId, $clinicId);
             if (!$template) {
                 throw new \InvalidArgumentException("Şablon bulunamadı: $templateId");
             }
@@ -194,7 +194,7 @@ class DocumentService
     {
         // 1. Şablonu al
         if ($templateId) {
-            $template = $this->documentRepo->getTemplateById($templateId);
+            $template = $this->documentRepo->getTemplateById($templateId, $clinicId);
         } else {
             $template = $this->documentRepo->getDefaultTemplate($clinicId, 'epicrisis');
         }
@@ -253,7 +253,7 @@ class DocumentService
     ): array {
         // 1. Şablonu al
         $template = $templateId
-            ? $this->documentRepo->getTemplateById($templateId)
+            ? $this->documentRepo->getTemplateById($templateId, $clinicId)
             : $this->documentRepo->getDefaultTemplate($clinicId, 'epicrisis');
 
         if (!$template) {

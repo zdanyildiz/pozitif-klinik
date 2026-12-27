@@ -51,7 +51,12 @@ class PaymentController extends BaseController
                     $payment['payment_date'] = date('Y-m-d H:i:s');
                 }
             }
-            $paymentIds = $this->paymentRepository->createMultiple($clinicId, $data['payments'], $userId);
+            unset($payment);
+            try {
+                $paymentIds = $this->paymentRepository->createMultiple($clinicId, $data['payments'], $userId);
+            } catch (\InvalidArgumentException $e) {
+                return $this->error($response, $e->getMessage(), 400);
+            }
 
             $this->getLogger($clinicId)->info('Multiple payments received', [
                 'count' => count($paymentIds),
@@ -93,6 +98,8 @@ class PaymentController extends BaseController
 
         } catch (\Respect\Validation\Exceptions\NestedValidationException $e) {
             return $this->validationErrorResponse($response, $e->getMessages());
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
         }
     }
 

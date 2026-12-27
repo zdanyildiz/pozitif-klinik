@@ -24,15 +24,30 @@ class LogReaderService
      */
     public function getLogs(string $date, ?string $level = null, ?string $search = null, int $limit = 500): array
     {
-        $filename = "app-{$date}.log";
-        $filePath = $this->logPath . '/' . $filename;
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            return [];
+        }
 
-        if (!file_exists($filePath)) {
+        [$year, $month, $day] = array_map('intval', explode('-', $date));
+        if (!checkdate($month, $day, $year)) {
+            return [];
+        }
+
+        $realLogDir = realpath($this->logPath);
+        if ($realLogDir === false) {
+            return [];
+        }
+
+        $filename = "app-{$date}.log";
+        $filePath = $realLogDir . DIRECTORY_SEPARATOR . $filename;
+        $realFilePath = realpath($filePath);
+
+        if ($realFilePath === false || !str_starts_with($realFilePath, $realLogDir . DIRECTORY_SEPARATOR)) {
             return [];
         }
 
         $logs = [];
-        $handle = fopen($filePath, 'r');
+        $handle = fopen($realFilePath, 'r');
         if ($handle) {
             while (($line = fgets($handle)) !== false) {
                 $parsed = $this->parseLogLine($line);

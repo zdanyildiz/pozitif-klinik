@@ -90,6 +90,8 @@ class FileController extends BaseController
             ]);
 
             return $this->createdResponse($response, $result, 'Dosya başarıyla yüklendi.');
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
         } catch (\Exception $e) {
             $this->logger->error("File upload error", [
                 'error' => $e->getMessage(),
@@ -177,13 +179,35 @@ class FileController extends BaseController
                 throw new HttpNotFoundException($request, 'Fiziksel dosya bulunamadı.');
             }
 
+            // Sunucu taraflı MIME tespiti (istemcinin gönderdiği mime_type asla kullanılmaz)
+            $finfo = new \finfo(FILEINFO_MIME_TYPE);
+            $detectedMime = $finfo->file($path);
+            if (!is_string($detectedMime) || $detectedMime === '') {
+                $detectedMime = 'application/octet-stream';
+            }
+
+            $inlineSafeMimes = [
+                'application/pdf',
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+            ];
+            $disposition = in_array($detectedMime, $inlineSafeMimes, true) ? 'inline' : 'attachment';
+
+            $rawFilename = basename((string) ($meta['original_name'] ?? basename($path)));
+            $safeFilename = preg_replace('/[\r\n"\\\\]/', '_', $rawFilename);
+            if ($safeFilename === null || $safeFilename === '') {
+                $safeFilename = basename($path);
+            }
+
             // Dosya içeriğini stream et
             $stream = new \Slim\Psr7\Stream(fopen($path, 'rb'));
             $fileSize = filesize($path);
 
             return $response
-                ->withHeader('Content-Type', $meta['mime_type'])
-                ->withHeader('Content-Disposition', 'inline; filename="' . $meta['original_name'] . '"')
+                ->withHeader('Content-Type', $detectedMime)
+                ->withHeader('X-Content-Type-Options', 'nosniff')
+                ->withHeader('Content-Disposition', $disposition . '; filename="' . $safeFilename . '"')
                 ->withHeader('Content-Length', (string) $fileSize)
                 ->withBody($stream);
 

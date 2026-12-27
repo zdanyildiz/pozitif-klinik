@@ -30,15 +30,26 @@ class PlatformAdminMiddleware implements MiddlewareInterface
         $authHeader = $request->getHeaderLine('Authorization');
 
         if (empty($authHeader)) {
-            // SSR (Session) desteği
-            if ($this->session->has('user_id') && ($this->session->get('role') === 'platform_admin' || $this->session->get('role') === 'admin')) {
+            // SSR (Session) desteği - yalnızca platform_admin rolü için
+            if ($this->session->has('user_id')) {
+                if ($this->session->get('role') !== 'platform_admin') {
+                    return $this->errorResponse('Bu işlem için Platform Yöneticisi yetkisi gerekir', 403);
+                }
+
+                // Cookie tabanlı oturumda durum değiştiren istekler için aynı-köken (CSRF) kontrolü
+                if (in_array(strtoupper($request->getMethod()), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+                    if (!$this->hasValidSameOrigin($request)) {
+                        return $this->errorResponse('Geçersiz istek kaynağı (CSRF koruması)', 403);
+                    }
+                }
+
                 $userId = (int) $this->session->get('user_id');
 
                 // Fake payload for compatibility
                 $request = $request->withAttribute('jwt_payload', (object) [
                     'sub' => $userId,
                     'is_super_admin' => true,
-                    'role' => $this->session->get('role')
+                    'role' => 'platform_admin'
                 ]);
 
                 return $handler->handle($request);
@@ -73,6 +84,30 @@ class PlatformAdminMiddleware implements MiddlewareInterface
         }
 
         return $handler->handle($request);
+    }
+
+    /**
+     * Cookie tabanlı oturumda durum değiştiren istekler için Origin/Referer doğrulaması.
+     */
+    private function hasValidSameOrigin(Request $request): bool
+    {
+        $expectedHost = strtolower($request->getUri()->getHost());
+        if ($expectedHost === '') {
+            return false;
+        }
+
+        $origin = trim($request->getHeaderLine('Origin'));
+        $source = $origin !== '' ? $origin : trim($request->getHeaderLine('Referer'));
+        if ($source === '') {
+            return false;
+        }
+
+        $sourceHost = parse_url($source, PHP_URL_HOST);
+        if (!is_string($sourceHost) || $sourceHost === '') {
+            return false;
+        }
+
+        return strtolower($sourceHost) === $expectedHost;
     }
 
     /**

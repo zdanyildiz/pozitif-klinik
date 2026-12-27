@@ -93,10 +93,16 @@ class DocumentRepository
     }
 
     /**
-     * ID'ye göre şablon getirir
+     * ID'ye göre şablon getirir.
+     * clinicId verilirse yalnızca o kliniğin veya sistem (clinic_id IS NULL) şablonlarını döner.
      */
-    public function getTemplateById(int $id): ?array
+    public function getTemplateById(int $id, ?int $clinicId = null): ?array
     {
+        if ($clinicId !== null) {
+            $sql = "SELECT * FROM cln_document_templates WHERE id = ? AND (clinic_id = ? OR clinic_id IS NULL)";
+            return $this->db->fetch($sql, [$id, $clinicId]) ?: null;
+        }
+
         $sql = "SELECT * FROM cln_document_templates WHERE id = ?";
         return $this->db->fetch($sql, [$id]) ?: null;
     }
