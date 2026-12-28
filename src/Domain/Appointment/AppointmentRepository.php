@@ -69,8 +69,8 @@ class AppointmentRepository
                     t.name as type_name,
                     p.name as patient_name_encrypted
                 FROM cln_appointments a
-                JOIN cln_appointment_types t ON a.type_id = t.id
-                JOIN ptn_cards p ON a.patient_id = p.id
+                JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
+                JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
                 WHERE a.clinic_id = ?
                 AND a.doctor_id = ?
                 AND a.status IN ($statusPlaceholders)";
@@ -373,8 +373,8 @@ class AppointmentRepository
                     t.name as type_name,
                     p.name as patient_name_encrypted
                 FROM cln_appointments a
-                JOIN cln_appointment_types t ON a.type_id = t.id
-                JOIN ptn_cards p ON a.patient_id = p.id
+                JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
+                JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
                 WHERE a.clinic_id = ?
                 AND DATE(a.appointment_date) = ?
                 AND a.status IN ($statusPlaceholders)";
@@ -423,7 +423,7 @@ class AppointmentRepository
     {
         $sql = "SELECT t.*, s.price as service_price, s.tax_rate as service_tax_rate, s.name as service_name
                 FROM cln_appointment_types t
-                LEFT JOIN cln_services s ON t.service_id = s.id
+                LEFT JOIN cln_services s ON t.service_id = s.id AND s.clinic_id = t.clinic_id
                 WHERE t.clinic_id = ? AND t.is_active = 1 
                 ORDER BY t.name ASC";
         return $this->db->fetchAll($sql, [$clinicId]);
@@ -433,7 +433,7 @@ class AppointmentRepository
     {
         $sql = "SELECT t.*, s.price as service_price, s.tax_rate as service_tax_rate, s.name as service_name
                 FROM cln_appointment_types t
-                LEFT JOIN cln_services s ON t.service_id = s.id
+                LEFT JOIN cln_services s ON t.service_id = s.id AND s.clinic_id = t.clinic_id
                 WHERE t.clinic_id = ? AND t.id = ?";
         return $this->db->fetch($sql, [$clinicId, $typeId]);
     }
@@ -478,10 +478,47 @@ class AppointmentRepository
     // RANDEVULAR
     // ==========================================
 
+    private function assertForeignKeysBelongToClinic(int $clinicId, ?int $patientId, ?int $doctorId, ?int $typeId): void
+    {
+        if ($patientId !== null) {
+            $patient = $this->db->fetch(
+                "SELECT id FROM ptn_cards WHERE clinic_id = ? AND id = ?",
+                [$clinicId, $patientId]
+            );
+            if (!$patient) {
+                throw new \InvalidArgumentException('Hasta bu kliniğe ait değil veya bulunamadı.');
+            }
+        }
+
+        if ($typeId !== null) {
+            $type = $this->db->fetch(
+                "SELECT id FROM cln_appointment_types WHERE clinic_id = ? AND id = ?",
+                [$clinicId, $typeId]
+            );
+            if (!$type) {
+                throw new \InvalidArgumentException('Randevu türü bu kliniğe ait değil veya bulunamadı.');
+            }
+        }
+
+        if ($doctorId !== null) {
+            $doctor = $this->db->fetch(
+                "SELECT id FROM sys_users WHERE clinic_id = ? AND id = ?",
+                [$clinicId, $doctorId]
+            );
+            if (!$doctor) {
+                throw new \InvalidArgumentException('Doktor bu kliniğe ait değil veya bulunamadı.');
+            }
+        }
+    }
+
     public function createAppointment(int $clinicId, array $data, ?int $userId = null): int
     {
         // Boş string değerleri NULL'a çevir
+        $patientId = (int) ($data['patient_id'] ?? 0);
+        $typeId = (int) ($data['type_id'] ?? 0);
         $doctorId = !empty($data['doctor_id']) ? (int) $data['doctor_id'] : null;
+
+        $this->assertForeignKeysBelongToClinic($clinicId, $patientId, $doctorId, $typeId);
 
         $status = !empty($data['status']) ? $data['status'] : 'confirmed';
 
@@ -491,9 +528,9 @@ class AppointmentRepository
 
         $this->db->query($sql, [
             $clinicId,
-            $data['patient_id'],
+            $patientId,
             $doctorId,
-            $data['type_id'],
+            $typeId,
             $data['appointment_date'],
             $status,
             $this->crypto->encryptSafe($data['notes'] ?? null)
@@ -554,12 +591,12 @@ class AppointmentRepository
                     s.name as status_name,
                     s.color_code as status_color,
                     s.icon_class as status_icon,
-                    (SELECT COUNT(*) FROM cln_examinations WHERE appointment_id = a.id) as examination_count,
-                    (SELECT COUNT(*) FROM cln_patient_documents WHERE appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
+                    (SELECT COUNT(*) FROM cln_examinations WHERE clinic_id = a.clinic_id AND appointment_id = a.id) as examination_count,
+                    (SELECT COUNT(*) FROM cln_patient_documents WHERE clinic_id = a.clinic_id AND appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
                 FROM cln_appointments a
-                JOIN ptn_cards p ON a.patient_id = p.id
-                JOIN cln_appointment_types t ON a.type_id = t.id
-                LEFT JOIN sys_users u ON a.doctor_id = u.id
+                JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
+                JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
+                LEFT JOIN sys_users u ON a.doctor_id = u.id AND u.clinic_id = a.clinic_id
                 LEFT JOIN sys_appointment_statuses s ON a.status = s.status_code
                 WHERE a.clinic_id = ? AND a.id = ?";
 
@@ -589,8 +626,8 @@ class AppointmentRepository
         $appointment['total_amount'] = max(0, $netItemsTotal - $appointment['general_discount_amount']);
 
         // Ödeme bilgileri
-        $paidSql = "SELECT * FROM cln_payments WHERE appointment_id = ? ORDER BY payment_date DESC";
-        $payments = $this->db->fetchAll($paidSql, [$appointmentId]);
+        $paidSql = "SELECT * FROM cln_payments WHERE clinic_id = ? AND appointment_id = ? ORDER BY payment_date DESC";
+        $payments = $this->db->fetchAll($paidSql, [$clinicId, $appointmentId]);
 
         $appointment['payments'] = $payments;
         $appointment['total_paid'] = array_reduce($payments, function ($sum, $p) {
@@ -650,7 +687,11 @@ class AppointmentRepository
     public function updateAppointment(int $clinicId, int $appointmentId, array $data): bool
     {
         // Boş string değerleri NULL'a çevir
+        $typeId = (int) ($data['type_id'] ?? 0);
         $doctorId = !empty($data['doctor_id']) ? (int) $data['doctor_id'] : null;
+        $patientId = !empty($data['patient_id']) ? (int) $data['patient_id'] : null;
+
+        $this->assertForeignKeysBelongToClinic($clinicId, $patientId, $doctorId, $typeId);
 
         $sql = "UPDATE cln_appointments SET 
                     doctor_id = ?,
@@ -662,7 +703,7 @@ class AppointmentRepository
 
         $this->db->query($sql, [
             $doctorId,
-            $data['type_id'],
+            $typeId,
             $data['appointment_date'],
             $data['status'] ?? 'confirmed',
             $this->crypto->encryptSafe($data['notes'] ?? null),
@@ -750,12 +791,12 @@ class AppointmentRepository
                     s.name as status_name,
                     s.color_code as status_color,
                     s.icon_class as status_icon,
-                    (SELECT COUNT(*) FROM cln_examinations WHERE appointment_id = a.id) as examination_count,
-                    (SELECT COUNT(*) FROM cln_patient_documents WHERE appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
+                    (SELECT COUNT(*) FROM cln_examinations WHERE clinic_id = a.clinic_id AND appointment_id = a.id) as examination_count,
+                    (SELECT COUNT(*) FROM cln_patient_documents WHERE clinic_id = a.clinic_id AND appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
                 FROM cln_appointments a
-                JOIN ptn_cards p ON a.patient_id = p.id
-                JOIN cln_appointment_types t ON a.type_id = t.id
-                LEFT JOIN sys_users u ON a.doctor_id = u.id
+                JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
+                JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
+                LEFT JOIN sys_users u ON a.doctor_id = u.id AND u.clinic_id = a.clinic_id
                 LEFT JOIN sys_appointment_statuses s ON a.status = s.status_code
                 WHERE a.clinic_id = ? AND DATE(a.appointment_date) = ?
                 ORDER BY a.appointment_date ASC";
@@ -776,12 +817,12 @@ class AppointmentRepository
                     s.name as status_name,
                     s.color_code as status_color,
                     s.icon_class as status_icon,
-                    (SELECT COUNT(*) FROM cln_examinations WHERE appointment_id = a.id) as examination_count,
-                    (SELECT COUNT(*) FROM cln_patient_documents WHERE appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
+                    (SELECT COUNT(*) FROM cln_examinations WHERE clinic_id = a.clinic_id AND appointment_id = a.id) as examination_count,
+                    (SELECT COUNT(*) FROM cln_patient_documents WHERE clinic_id = a.clinic_id AND appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
                 FROM cln_appointments a
-                JOIN ptn_cards p ON a.patient_id = p.id
-                JOIN cln_appointment_types t ON a.type_id = t.id
-                LEFT JOIN sys_users u ON a.doctor_id = u.id
+                JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
+                JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
+                LEFT JOIN sys_users u ON a.doctor_id = u.id AND u.clinic_id = a.clinic_id
                 LEFT JOIN sys_appointment_statuses s ON a.status = s.status_code
                 WHERE a.clinic_id = ? AND DATE(a.appointment_date) BETWEEN ? AND ?
                 ORDER BY a.appointment_date ASC";
@@ -803,12 +844,12 @@ class AppointmentRepository
                     s.name as status_name,
                     s.color_code as status_color,
                     s.icon_class as status_icon,
-                    (SELECT COUNT(*) FROM cln_examinations WHERE appointment_id = a.id) as examination_count,
-                    (SELECT COUNT(*) FROM cln_patient_documents WHERE appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
+                    (SELECT COUNT(*) FROM cln_examinations WHERE clinic_id = a.clinic_id AND appointment_id = a.id) as examination_count,
+                    (SELECT COUNT(*) FROM cln_patient_documents WHERE clinic_id = a.clinic_id AND appointment_id = a.id AND document_type = 'epicrisis') as epicrisis_count
                 FROM cln_appointments a
-                JOIN ptn_cards p ON a.patient_id = p.id
-                JOIN cln_appointment_types t ON a.type_id = t.id
-                LEFT JOIN sys_users u ON a.doctor_id = u.id
+                JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
+                JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
+                LEFT JOIN sys_users u ON a.doctor_id = u.id AND u.clinic_id = a.clinic_id
                 LEFT JOIN sys_appointment_statuses s ON a.status = s.status_code
                 WHERE a.clinic_id = ? AND a.patient_id = ?
                 ORDER BY a.appointment_date DESC";
@@ -823,7 +864,7 @@ class AppointmentRepository
         // 1. Kalemler Toplamı (İndirimler düşülmüş)
         $sqlItems = "SELECT COALESCE(SUM(unit_price * quantity - COALESCE(discount_amount, 0)), 0) as total
                      FROM cln_appointment_items i
-                     JOIN cln_appointments a ON i.appointment_id = a.id
+                     JOIN cln_appointments a ON i.appointment_id = a.id AND a.clinic_id = i.clinic_id
                      WHERE i.clinic_id = ? AND a.patient_id = ?";
 
         // 2. Genel İndirimler Toplamı
@@ -876,8 +917,8 @@ class AppointmentRepository
         $now = date('Y-m-d H:i:s');
         $sqlNext = "SELECT a.*, p.name as patient_name_encrypted, t.name as type_name
                     FROM cln_appointments a
-                    JOIN ptn_cards p ON a.patient_id = p.id
-                    JOIN cln_appointment_types t ON a.type_id = t.id
+                    JOIN ptn_cards p ON a.patient_id = p.id AND p.clinic_id = a.clinic_id
+                    JOIN cln_appointment_types t ON a.type_id = t.id AND t.clinic_id = a.clinic_id
                     WHERE a.clinic_id = ? 
                     AND a.appointment_date >= ? 
                     AND a.status NOT IN ('cancelled', 'completed')
@@ -904,8 +945,8 @@ class AppointmentRepository
     {
         $sql = "SELECT i.*, s.name as service_name, u.name as performer_name
                 FROM cln_appointment_items i
-                LEFT JOIN cln_services s ON i.service_id = s.id
-                LEFT JOIN sys_users u ON i.performer_id = u.id
+                LEFT JOIN cln_services s ON i.service_id = s.id AND s.clinic_id = i.clinic_id
+                LEFT JOIN sys_users u ON i.performer_id = u.id AND u.clinic_id = i.clinic_id
                 WHERE i.clinic_id = ? AND i.appointment_id = ?
                 ORDER BY i.id ASC";
 

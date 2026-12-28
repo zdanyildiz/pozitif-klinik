@@ -97,7 +97,7 @@ class FileController extends BaseController
                 'error' => $e->getMessage(),
                 'clinic_id' => $clinicId
             ]);
-            return $this->error($response, 'Dosya yüklenirken hata oluştu: ' . $e->getMessage(), 500);
+            return $this->error($response, 'Dosya yüklenirken bir hata oluştu.', 500);
         }
     }
 
@@ -136,7 +136,7 @@ class FileController extends BaseController
                 'error' => $e->getMessage(),
                 'clinic_id' => $clinicId
             ]);
-            return $this->error($response, 'Dosya arama hatası: ' . $e->getMessage(), 500);
+            return $this->error($response, 'Dosya araması sırasında bir hata oluştu.', 500);
         }
     }
 
@@ -155,7 +155,11 @@ class FileController extends BaseController
             $files = $this->fileService->listFiles($clinicId, $module, $relatedId);
             return $this->success($response, $files);
         } catch (\Exception $e) {
-            return $this->error($response, 'Liste alınamadı: ' . $e->getMessage(), 500);
+            $this->logger->error("File list error", [
+                'error' => $e->getMessage(),
+                'clinic_id' => $clinicId
+            ]);
+            return $this->error($response, 'Dosya listesi alınırken bir hata oluştu.', 500);
         }
     }
 
@@ -212,9 +216,19 @@ class FileController extends BaseController
                 ->withBody($stream);
 
         } catch (\RuntimeException $e) {
-            return $this->notFoundResponse($response, $e->getMessage());
+            $this->logger->warning("File view runtime error", [
+                'error' => $e->getMessage(),
+                'clinic_id' => $clinicId,
+                'file_uuid' => $uuid
+            ]);
+            return $this->notFoundResponse($response, 'Dosya bulunamadı.');
         } catch (\Exception $e) {
-            return $this->error($response, 'Dosya okuma hatası: ' . $e->getMessage(), 500);
+            $this->logger->error("File view error", [
+                'error' => $e->getMessage(),
+                'clinic_id' => $clinicId,
+                'file_uuid' => $uuid
+            ]);
+            return $this->error($response, 'Dosya okunurken bir hata oluştu.', 500);
         }
     }
 
@@ -248,7 +262,7 @@ class FileController extends BaseController
                 'clinic_id' => $clinicId,
                 'file_uuid' => $uuid
             ]);
-            return $this->error($response, 'Silme işleminde hata: ' . $e->getMessage(), 500);
+            return $this->error($response, 'Dosya silinirken bir hata oluştu.', 500);
         }
     }
 }

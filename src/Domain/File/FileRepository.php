@@ -20,6 +20,42 @@ class FileRepository
         $this->db = $db;
     }
 
+    private const MODULE_TABLE_MAP = [
+        'patient' => 'ptn_cards',
+        'appointment' => 'cln_appointments',
+        'examination' => 'cln_examinations',
+        'surgery' => 'cln_surgeries',
+        'lab' => 'cln_lab_results',
+        'personnel' => 'sys_users',
+        'user' => 'sys_users',
+        'payment' => 'cln_payments',
+        'document' => 'cln_patient_documents',
+    ];
+
+    /**
+     * İlgili kaydın belirtilen kliniğe ait olup olmadığını doğrular.
+     */
+    public function assertRelatedRecordBelongsToClinic(int $clinicId, string $module, ?int $relatedId): void
+    {
+        if ($relatedId === null || $relatedId === 0) {
+            return;
+        }
+
+        $normalizedModule = strtolower(trim($module));
+        if (!isset(self::MODULE_TABLE_MAP[$normalizedModule])) {
+            throw new \InvalidArgumentException('Geçersiz modül türü.');
+        }
+
+        $table = self::MODULE_TABLE_MAP[$normalizedModule];
+        $row = $this->db->fetch(
+            "SELECT id FROM {$table} WHERE clinic_id = ? AND id = ?",
+            [$clinicId, $relatedId]
+        );
+        if (!$row) {
+            throw new \InvalidArgumentException('İlgili kayıt bu kliniğe ait değil veya bulunamadı.');
+        }
+    }
+
     /**
      * Dosya metadata kaydı oluşturur.
      */
@@ -105,11 +141,11 @@ class FileRepository
                            ELSE NULL 
                        END as patient_name
                 FROM sys_files f
-                LEFT JOIN ptn_cards p ON f.module = 'patient' AND f.related_id = p.id
-                LEFT JOIN cln_examinations e ON f.module = 'examination' AND f.related_id = e.id
-                LEFT JOIN ptn_cards p_exam ON e.patient_id = p_exam.id
-                LEFT JOIN cln_lab_results l ON f.module = 'lab' AND f.related_id = l.id
-                LEFT JOIN ptn_cards p_lab ON l.patient_id = p_lab.id
+                LEFT JOIN ptn_cards p ON f.module = 'patient' AND f.related_id = p.id AND p.clinic_id = f.clinic_id
+                LEFT JOIN cln_examinations e ON f.module = 'examination' AND f.related_id = e.id AND e.clinic_id = f.clinic_id
+                LEFT JOIN ptn_cards p_exam ON e.patient_id = p_exam.id AND p_exam.clinic_id = f.clinic_id
+                LEFT JOIN cln_lab_results l ON f.module = 'lab' AND f.related_id = l.id AND l.clinic_id = f.clinic_id
+                LEFT JOIN ptn_cards p_lab ON l.patient_id = p_lab.id AND p_lab.clinic_id = f.clinic_id
                 WHERE f.clinic_id = ? AND f.deleted_at IS NULL";
 
         // Filtre: Hasta IDleri (Array veya Int)

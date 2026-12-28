@@ -152,7 +152,11 @@ class AppointmentController extends BaseController
         }
 
         $userId = (int) $this->getUserId($request);
-        $id = $this->repository->createAppointment($clinicId, $data, $userId);
+        try {
+            $id = $this->repository->createAppointment($clinicId, $data, $userId);
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
+        }
 
         $this->getLogger($clinicId)->info('Appointment created', [
             'appointment_id' => $id,
@@ -245,7 +249,11 @@ class AppointmentController extends BaseController
             }
         }
 
-        $this->repository->updateAppointment($clinicId, $appointmentId, $data);
+        try {
+            $this->repository->updateAppointment($clinicId, $appointmentId, $data);
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
+        }
 
         $this->getLogger($clinicId)->info('Appointment updated', [
             'appointment_id' => $appointmentId,

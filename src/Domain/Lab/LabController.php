@@ -63,7 +63,8 @@ class LabController extends BaseController
             $resultData = [
                 'clinic_id' => $clinicId,
                 'patient_id' => (int) $data['patient_id'],
-                'appointment_id' => $data['appointment_id'] ?? null,
+                'appointment_id' => !empty($data['appointment_id']) ? (int) $data['appointment_id'] : null,
+                'panel_id' => !empty($data['panel_id']) ? (int) $data['panel_id'] : null,
                 'doctor_id' => (int) $data['doctor_id'],
                 'result_date' => $data['result_date'],
                 'request_date' => $data['request_date'] ?? $data['result_date']
@@ -84,9 +85,11 @@ class LabController extends BaseController
 
         } catch (\Respect\Validation\Exceptions\NestedValidationException $e) {
             return $this->validationErrorResponse($response, $e->getMessages());
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
         } catch (\Exception $e) {
             $this->getLogger($clinicId)->error('Lab result creation failed', ['error' => $e->getMessage()]);
-            return $this->error($response, 'Kayıt sırasında bir hata oluştu: ' . $e->getMessage());
+            return $this->error($response, 'Laboratuvar sonucu kaydedilirken bir hata oluştu.', 500);
         }
     }
 
@@ -135,8 +138,9 @@ class LabController extends BaseController
     #[Route('GET', '/panels/{id:[0-9]+}/items')]
     public function getPanelItems(Request $request, Response $response, array $args): Response
     {
+        $clinicId = (int) $this->getClinicId($request);
         $panelId = (int) $args['id'];
-        $items = $this->labRepository->getPanelItems($panelId);
+        $items = $this->labRepository->getPanelItems($panelId, $clinicId);
         return $this->success($response, $items);
     }
 

@@ -111,12 +111,12 @@ class UserRepository
     }
 
     /**
-     * Kullanıcının rolünü getirir
+     * Kullanıcının rolünü getirir (klinik bazlı izole)
      */
-    public function findRoleById(int $userId): ?string
+    public function findRoleById(int $userId, int $clinicId): ?string
     {
-        $sql = "SELECT role FROM sys_users WHERE id = ?";
-        $result = $this->db->fetch($sql, [$userId]);
+        $sql = "SELECT role FROM sys_users WHERE id = ? AND clinic_id = ?";
+        $result = $this->db->fetch($sql, [$userId, $clinicId]);
         return $result['role'] ?? null;
     }
 

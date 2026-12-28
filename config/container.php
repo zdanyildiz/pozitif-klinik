@@ -164,9 +164,9 @@ return [
         return $guard;
     },
 
-    // Rate Limiting Middleware
+    // Rate Limiting Middleware (Auth endpoints: 10 req / 60s)
     \App\Core\Middleware\RateLimitMiddleware::class => function (ContainerInterface $c) {
-        return new \App\Core\Middleware\RateLimitMiddleware($c->get(Database::class));
+        return new \App\Core\Middleware\RateLimitMiddleware($c->get(Database::class), 10, 60);
     },
 
     // Request Logging Middleware

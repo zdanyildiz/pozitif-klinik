@@ -132,7 +132,7 @@ class AuthController extends BaseController
             $token = JWT::encode($payload, $secretKey, 'HS256');
         } catch (\Exception $e) {
             $this->logger->error("[AuthController] Token generation failed: " . $e->getMessage());
-            return $this->error($response, 'Token oluşturulamadı: ' . $e->getMessage(), 500);
+            return $this->error($response, 'Oturum jetonu oluşturulurken bir hata oluştu.', 500);
         }
 
         $this->logger->info("[AuthController] Login successful", ['username' => $username, 'clinic_id' => $user['clinic_id']]);

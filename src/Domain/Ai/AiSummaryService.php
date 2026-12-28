@@ -159,7 +159,7 @@ class AiSummaryService
 
         } catch (Exception $e) {
             $this->logger->error("AI Summary Error: " . $e->getMessage());
-            return ['success' => false, 'message' => 'Yapay zeka servisiyle iletişim sırasında bir hata oluştu: ' . $e->getMessage()];
+            return ['success' => false, 'message' => 'Yapay zeka servisiyle iletişim sırasında bir hata oluştu.'];
         }
     }
 

@@ -18,14 +18,77 @@ class SessionService
     }
 
     /**
+     * İsteğin HTTPS üzerinden gelip gelmediğini tespit eder
+     */
+    public static function isHttpsRequest(?array $server = null): bool
+    {
+        $server ??= $_SERVER;
+
+        if (!empty($server['HTTPS']) && strtolower((string) $server['HTTPS']) !== 'off') {
+            return true;
+        }
+
+        if (isset($server['SERVER_PORT']) && (int) $server['SERVER_PORT'] === 443) {
+            return true;
+        }
+
+        $forwardedProto = (string) ($server['HTTP_X_FORWARDED_PROTO'] ?? '');
+        if ($forwardedProto !== '') {
+            $firstProto = strtolower(trim(explode(',', $forwardedProto)[0]));
+            if ($firstProto === 'https') {
+                return true;
+            }
+        }
+
+        $cfVisitor = (string) ($server['HTTP_CF_VISITOR'] ?? '');
+        if ($cfVisitor !== '' && str_contains(strtolower($cfVisitor), '"scheme":"https"')) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Sertleştirilmiş oturum çerezi parametrelerini döner
+     */
+    public static function getCookieParams(?array $server = null): array
+    {
+        return [
+            'lifetime' => 0,
+            'path' => '/',
+            'domain' => '',
+            'secure' => self::isHttpsRequest($server),
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ];
+    }
+
+    /**
+     * Oturumu güvenli çerez ayarları ve strict mode ile başlatır
+     */
+    public static function startSecureSession(): bool
+    {
+        if (session_status() === PHP_SESSION_NONE) {
+            @ini_set('session.use_strict_mode', '1');
+            @ini_set('session.use_only_cookies', '1');
+            @ini_set('session.cookie_httponly', '1');
+            @ini_set('session.cookie_samesite', 'Lax');
+
+            if (!headers_sent()) {
+                session_set_cookie_params(self::getCookieParams());
+            }
+
+            return session_start();
+        }
+        return true;
+    }
+
+    /**
      * Oturumu başlatır (eğer henüz başlamamışsa)
      */
     public function start(): bool
     {
-        if (session_status() === PHP_SESSION_NONE) {
-            return session_start();
-        }
-        return true;
+        return self::startSecureSession();
     }
 
     /**
@@ -82,11 +145,14 @@ class SessionService
             setcookie(
                 session_name(),
                 '',
-                time() - 42000,
-                $params["path"],
-                $params["domain"],
-                $params["secure"],
-                $params["httponly"]
+                [
+                    'expires' => time() - 42000,
+                    'path' => $params['path'] ?: '/',
+                    'domain' => $params['domain'] ?? '',
+                    'secure' => (bool) ($params['secure'] ?? false),
+                    'httponly' => (bool) ($params['httponly'] ?? true),
+                    'samesite' => $params['samesite'] ?: 'Lax',
+                ]
             );
         }
 

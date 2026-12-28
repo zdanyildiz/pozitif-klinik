@@ -84,6 +84,10 @@ class TenantSmsController extends BaseController
     #[Route('PUT', '')]
     public function updateSettings(Request $request, Response $response): Response
     {
+        if (($this->getJwtPayload($request)->role ?? '') !== 'admin') {
+            return $this->forbiddenResponse($response, 'Bu işlem için Klinik Yöneticisi (admin) yetkisi gereklidir.');
+        }
+
         $clinicId = (int) $this->getClinicId($request);
         $data = $request->getParsedBody();
 
@@ -109,7 +113,11 @@ class TenantSmsController extends BaseController
             return $this->success($response, null, 'SMS ayarları başarıyla güncellendi.');
 
         } catch (\Exception $e) {
-            return $this->error($response, 'Ayarlar kaydedilirken hata oluştu: ' . $e->getMessage(), 500);
+            $this->getLogger($clinicId)->error('SMS settings update failed', [
+                'user_id' => $this->getUserId($request),
+                'error' => $e->getMessage()
+            ]);
+            return $this->error($response, 'SMS ayarları kaydedilirken bir hata oluştu.', 500);
         }
     }
 
@@ -119,6 +127,10 @@ class TenantSmsController extends BaseController
     #[Route('POST', '/test')]
     public function sendTestSms(Request $request, Response $response): Response
     {
+        if (($this->getJwtPayload($request)->role ?? '') !== 'admin') {
+            return $this->forbiddenResponse($response, 'Bu işlem için Klinik Yöneticisi (admin) yetkisi gereklidir.');
+        }
+
         $clinicId = (int) $this->getClinicId($request);
         $data = $request->getParsedBody();
 
@@ -133,7 +145,11 @@ class TenantSmsController extends BaseController
             $this->service->sendSms($clinicId, $phone, $message);
             return $this->success($response, null, 'Test mesajı başarıyla gönderildi.');
         } catch (\Exception $e) {
-            return $this->error($response, 'Test gönderimi başarısız: ' . $e->getMessage(), 500);
+            $this->getLogger($clinicId)->error('Test SMS sending failed', [
+                'user_id' => $this->getUserId($request),
+                'error' => $e->getMessage()
+            ]);
+            return $this->error($response, 'Test SMS gönderimi başarısız oldu.', 500);
         }
     }
 }

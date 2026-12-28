@@ -5,20 +5,33 @@ declare(strict_types=1);
 require __DIR__ . '/../vendor/autoload.php';
 
 use App\Core\Database;
+use App\Core\Middleware\RateLimitMiddleware;
 use App\Core\Security\CryptoService;
 use App\Core\Service\LogReaderService;
 use App\Core\Service\SessionService;
 use App\Core\Service\StorageService;
 use App\Core\Sms\Drivers\GenericHttpDriver;
 use App\Domain\Activity\ActivityLogger;
+use App\Domain\Appointment\AppointmentRepository;
+use App\Domain\Clinic\SettingsController;
 use App\Domain\Document\DocumentRepository;
+use App\Domain\Examination\ExaminationRepository;
 use App\Domain\File\FileController;
+use App\Domain\File\FileRepository;
 use App\Domain\File\FileService;
 use App\Domain\Finance\PaymentRepository;
+use App\Domain\Lab\LabRepository;
 use App\Domain\Patient\PatientRepository;
+use App\Domain\Platform\PlatformAuthController;
+use App\Domain\Platform\TenantRepository;
 use App\Domain\Sms\SmsRepository;
 use App\Domain\Sms\SmsService;
+use App\Domain\Sms\TenantSmsController;
+use App\Domain\Surgery\SurgeryRepository;
+use App\Domain\User\UserController;
+use App\Domain\User\UserRepository;
 use App\Middleware\PlatformAdminMiddleware;
+use App\Middleware\TenantMiddleware;
 use Firebase\JWT\JWT;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -310,6 +323,11 @@ $fakeDb = new class extends Database {
         $this->queries[] = ['type' => 'fetch', 'sql' => $sql, 'params' => $params];
         return array_shift($this->fetchQueue) ?? false;
     }
+    public function fetchAll(string $sql, array $params = []): array
+    {
+        $this->queries[] = ['type' => 'fetchAll', 'sql' => $sql, 'params' => $params];
+        return array_shift($this->fetchQueue) ?? [];
+    }
     public function query(string $sql, array $params = []): \PDOStatement
     {
         $this->queries[] = ['type' => 'query', 'sql' => $sql, 'params' => $params];
@@ -398,6 +416,399 @@ foreach (['DEBUG' => \Monolog\Level::Debug, 'INFO' => \Monolog\Level::Info, 'WAR
     $cfg = require __DIR__ . '/../config/settings.php';
     $assert($cfg['settings']['logger']['level'] === $expected, "config/settings.php maps LOG_LEVEL={$lvl} correctly");
 }
+
+// ======================================================
+// 7. Cycle #7 P0: Cross-tenant FK write validation + scoped JOINs
+// ======================================================
+$noCrypto = (new ReflectionClass(CryptoService::class))->newInstanceWithoutConstructor();
+$noActivity = (new ReflectionClass(ActivityLogger::class))->newInstanceWithoutConstructor();
+
+// 7a. AppointmentRepository rejects foreign patient_id / doctor_id / type_id on create & update, and scopes JOINs
+$apptRepo = new AppointmentRepository($fakeDb, $noCrypto, $noActivity);
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false]; // patient not in clinic 1
+$apptForeignPatient = false;
+try {
+    $apptRepo->createAppointment(1, ['patient_id' => 999, 'type_id' => 1, 'appointment_date' => '2026-12-29 10:00:00']);
+} catch (\InvalidArgumentException $e) {
+    $apptForeignPatient = true;
+}
+$assert($apptForeignPatient && count($fakeDb->queries) === 1, 'AppointmentRepository::createAppointment rejects cross-tenant patient_id before INSERT');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 10], ['id' => 2], false]; // patient ok, type ok, doctor foreign
+$apptForeignDoctor = false;
+try {
+    $apptRepo->createAppointment(1, ['patient_id' => 10, 'type_id' => 2, 'doctor_id' => 888, 'appointment_date' => '2026-12-29 10:00:00']);
+} catch (\InvalidArgumentException $e) {
+    $apptForeignDoctor = true;
+}
+$assert($apptForeignDoctor && count($fakeDb->queries) === 3, 'AppointmentRepository::createAppointment rejects cross-tenant doctor_id before INSERT');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false]; // foreign type on update
+$apptForeignTypeUpd = false;
+try {
+    $apptRepo->updateAppointment(1, 50, ['type_id' => 777, 'appointment_date' => '2026-12-29 11:00:00']);
+} catch (\InvalidArgumentException $e) {
+    $apptForeignTypeUpd = true;
+}
+$assert($apptForeignTypeUpd && count($fakeDb->queries) === 1, 'AppointmentRepository::updateAppointment rejects cross-tenant type_id before UPDATE');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$apptRepo->findById(1, 50);
+$assert(
+    str_contains($fakeDb->queries[0]['sql'], 'p.clinic_id = a.clinic_id')
+    && str_contains($fakeDb->queries[0]['sql'], 'u.clinic_id = a.clinic_id'),
+    'AppointmentRepository::findById scopes ptn_cards and sys_users JOINs by clinic_id'
+);
+
+// 7b. SurgeryRepository rejects foreign patient_id / doctor_id on create & update, and scopes JOINs
+$surgRepo = new SurgeryRepository($fakeDb, $noCrypto, $noActivity);
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$surgForeignPatient = false;
+try {
+    $surgRepo->create(1, ['patient_id' => 999, 'doctor_id' => 5, 'surgery_date' => '2026-12-29 10:00:00']);
+} catch (\InvalidArgumentException $e) {
+    $surgForeignPatient = true;
+}
+$assert($surgForeignPatient && count($fakeDb->queries) === 1, 'SurgeryRepository::create rejects cross-tenant patient_id before INSERT');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 10], false];
+$surgForeignDoctor = false;
+try {
+    $surgRepo->update(1, 3, ['patient_id' => 10, 'doctor_id' => 888, 'surgery_date' => '2026-12-29 10:00:00']);
+} catch (\InvalidArgumentException $e) {
+    $surgForeignDoctor = true;
+}
+$assert($surgForeignDoctor && count($fakeDb->queries) === 2, 'SurgeryRepository::update rejects cross-tenant doctor_id before UPDATE');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false, []];
+$surgRepo->findById(1, 3);
+$surgRepo->list(1);
+$assert(
+    str_contains($fakeDb->queries[0]['sql'], 'p.clinic_id = s.clinic_id')
+    && str_contains($fakeDb->queries[0]['sql'], 'u.clinic_id = s.clinic_id')
+    && str_contains($fakeDb->queries[1]['sql'], 'p.clinic_id = s.clinic_id')
+    && str_contains($fakeDb->queries[1]['sql'], 'u.clinic_id = s.clinic_id'),
+    'SurgeryRepository::findById and list scope ptn_cards and sys_users JOINs by clinic_id'
+);
+
+// 7c. LabRepository validates FKs and scopes getPanelItems by clinic_id
+$labRepo = new LabRepository($fakeDb, $noCrypto);
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$labForeignPatient = false;
+try {
+    $labRepo->createResult(['clinic_id' => 1, 'patient_id' => 999, 'doctor_id' => 2, 'result_date' => '2026-12-28']);
+} catch (\InvalidArgumentException $e) {
+    $labForeignPatient = true;
+}
+$assert($labForeignPatient && count($fakeDb->queries) === 1, 'LabRepository::createResult rejects cross-tenant patient_id');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 10], ['id' => 2], false]; // foreign panel_id
+$labForeignPanel = false;
+try {
+    $labRepo->createResult(['clinic_id' => 1, 'patient_id' => 10, 'doctor_id' => 2, 'panel_id' => 777, 'result_date' => '2026-12-28']);
+} catch (\InvalidArgumentException $e) {
+    $labForeignPanel = true;
+}
+$assert($labForeignPanel && count($fakeDb->queries) === 3, 'LabRepository::createResult rejects cross-tenant panel_id');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [[]];
+$labRepo->getPanelItems(55, 1);
+$assert(
+    str_contains($fakeDb->queries[0]['sql'], 'cln_lab_test_panels')
+    && str_contains($fakeDb->queries[0]['sql'], 'tp.clinic_id = ?')
+    && $fakeDb->queries[0]['params'] === [55, 1],
+    'LabRepository::getPanelItems scopes panel lookup by cln_lab_test_panels.clinic_id'
+);
+
+// 7d. ExaminationRepository rejects foreign patient_id / appointment_id on create & update
+$examRepo = new ExaminationRepository($fakeDb, $noCrypto);
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$examForeignPatient = false;
+try {
+    $examRepo->create(['clinic_id' => 1, 'patient_id' => 999, 'doctor_user_id' => 2]);
+} catch (\InvalidArgumentException $e) {
+    $examForeignPatient = true;
+}
+$assert($examForeignPatient && count($fakeDb->queries) === 1, 'ExaminationRepository::create rejects cross-tenant patient_id');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 10], false];
+$examForeignAppt = false;
+try {
+    $examRepo->update(1, 5, ['patient_id' => 10, 'appointment_id' => 888]);
+} catch (\InvalidArgumentException $e) {
+    $examForeignAppt = true;
+}
+$assert($examForeignAppt && count($fakeDb->queries) === 2, 'ExaminationRepository::update rejects cross-tenant appointment_id');
+
+// 7e. FileService / FileRepository validates related_id ownership BEFORE saving file
+$fileRepo = new FileRepository($fakeDb);
+$fileSvc = new FileService($storage, $fileRepo, $noCrypto);
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$fileForeignRejected = false;
+try {
+    $fileSvc->upload($makeUploadedFile($pngBytes, 'doc.png', 'image/png'), 1, 'patient', 999, 1);
+} catch (\InvalidArgumentException $e) {
+    $fileForeignRejected = true;
+}
+$assert($fileForeignRejected && count($fakeDb->queries) === 1, 'FileService::upload rejects cross-tenant related_id before disk/DB write');
+
+$fakeDb->queries = [];
+$fileRepo->assertRelatedRecordBelongsToClinic(1, 'patient', null);
+$assert(count($fakeDb->queries) === 0, 'FileRepository::assertRelatedRecordBelongsToClinic allows null related_id');
+
+// 7f. UserRepository::findRoleById scoped by clinic_id (no cross-tenant admin oracle on DELETE /api/users/{id})
+$userRepo = new UserRepository($fakeDb, new NullLogger());
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$roleOracle = $userRepo->findRoleById(99, 1);
+$assert(
+    $roleOracle === null
+    && str_contains($fakeDb->queries[0]['sql'], 'clinic_id = ?')
+    && $fakeDb->queries[0]['params'] === [99, 1],
+    'UserRepository::findRoleById scopes lookup by clinic_id'
+);
+
+$userCtrlContainer = new class implements ContainerInterface {
+    public function get(string $id): mixed
+    {
+        return match ($id) {
+            Database::class => (new ReflectionClass(Database::class))->newInstanceWithoutConstructor(),
+            default => null,
+        };
+    }
+    public function has(string $id): bool { return true; }
+};
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false]; // foreign user (even if admin in clinic 2) returns null for clinic 1
+$userCtrl = new UserController($userCtrlContainer, $userRepo);
+$reqDelUser = $requestFactory->createServerRequest('DELETE', '/api/users/99')
+    ->withAttribute('clinic_id', 1)
+    ->withAttribute('jwt_payload', (object) ['sub' => 1, 'clinic_id' => 1, 'role' => 'admin']);
+$resDelUser = $userCtrl->deleteUser($reqDelUser, new Response(), ['id' => '99']);
+$assert($resDelUser->getStatusCode() === 404, 'UserController::deleteUser returns 404 (not 403 oracle) for foreign user ID');
+
+// ======================================================
+// 8. Cycle #7 P1: Session Cookie Flags + TenantMiddleware Same-Origin CSRF
+// ======================================================
+$httpsCookieParams = SessionService::getCookieParams(['HTTPS' => 'on']);
+$assert(
+    $httpsCookieParams['secure'] === true
+    && $httpsCookieParams['httponly'] === true
+    && $httpsCookieParams['samesite'] === 'Lax'
+    && $httpsCookieParams['path'] === '/',
+    'SessionService::getCookieParams enables Secure, HttpOnly, SameSite=Lax on HTTPS'
+);
+$httpCookieParams = SessionService::getCookieParams(['HTTPS' => 'off', 'SERVER_PORT' => 80]);
+$assert(
+    $httpCookieParams['secure'] === false
+    && $httpCookieParams['httponly'] === true
+    && $httpCookieParams['samesite'] === 'Lax',
+    'SessionService::getCookieParams preserves HttpOnly + SameSite=Lax with secure=false on local HTTP'
+);
+
+$tenantMwCookie = new TenantMiddleware(new NullLogger(), $makeSession(['clinic_id' => 1, 'user_id' => 5, 'role' => 'admin']));
+$reqApiGet = $requestFactory->createServerRequest('GET', 'https://pozitifklinik.tr/api/patients');
+$assert($tenantMwCookie->process($reqApiGet, $okHandler)->getStatusCode() === 200, 'TenantMiddleware allows cookie-session GET without Origin');
+
+$reqApiPostNoOrigin = $requestFactory->createServerRequest('POST', 'https://pozitifklinik.tr/api/patients');
+$assert($tenantMwCookie->process($reqApiPostNoOrigin, $okHandler)->getStatusCode() === 403, 'TenantMiddleware blocks cookie-session POST without Origin/Referer (403)');
+
+$reqApiPostEvilOrigin = $reqApiPostNoOrigin->withHeader('Origin', 'https://evil.example');
+$assert($tenantMwCookie->process($reqApiPostEvilOrigin, $okHandler)->getStatusCode() === 403, 'TenantMiddleware blocks cross-origin cookie-session POST (403)');
+
+$reqApiPostSameOrigin = $reqApiPostNoOrigin->withHeader('Origin', 'https://pozitifklinik.tr');
+$assert($tenantMwCookie->process($reqApiPostSameOrigin, $okHandler)->getStatusCode() === 200, 'TenantMiddleware allows same-origin cookie-session POST (200)');
+
+$reqApiPutReferer = $requestFactory->createServerRequest('PUT', 'https://pozitifklinik.tr/api/clinic/settings')
+    ->withHeader('Referer', 'https://pozitifklinik.tr/admin/settings');
+$assert($tenantMwCookie->process($reqApiPutReferer, $okHandler)->getStatusCode() === 200, 'TenantMiddleware allows same-origin Referer cookie-session PUT (200)');
+
+$reqApiPostBearer = $reqApiPostNoOrigin->withHeader('Authorization', 'Bearer ' . $clinicJwt);
+$assert($tenantMwCookie->process($reqApiPostBearer, $okHandler)->getStatusCode() === 200, 'TenantMiddleware leaves Bearer JWT POST untouched without Origin (200)');
+
+// ======================================================
+// 9. Cycle #7 P1: Super-Admin Login Rate Limit + Spoof-Proof Client IP
+// ======================================================
+$loginRef = new ReflectionMethod(PlatformAuthController::class, 'login');
+$loginMiddlewareAttrs = $loginRef->getAttributes(\App\Core\Attributes\Middleware::class);
+$hasPlatformRateLimit = false;
+foreach ($loginMiddlewareAttrs as $attr) {
+    $args = $attr->getArguments();
+    if (($args[0] ?? null) === RateLimitMiddleware::class) {
+        $hasPlatformRateLimit = true;
+    }
+}
+$assert($hasPlatformRateLimit, 'PlatformAuthController::login has RateLimitMiddleware attached');
+
+$rlMw = new RateLimitMiddleware($fakeDb, 10, 60, ['10.0.0.0/8']);
+
+$reqSpoofDirect = $requestFactory->createServerRequest('POST', 'https://pozitifklinik.tr/platform-admin/login', [
+    'REMOTE_ADDR' => '198.51.100.77',
+    'HTTP_CLIENT_IP' => '1.2.3.4',
+    'HTTP_X_FORWARDED_FOR' => '5.6.7.8',
+    'HTTP_CF_CONNECTING_IP' => '9.9.9.9',
+]);
+$assert($rlMw->getClientIp($reqSpoofDirect) === '198.51.100.77', 'RateLimitMiddleware ignores spoofed headers when REMOTE_ADDR is untrusted');
+
+$reqCf = $requestFactory->createServerRequest('POST', 'https://pozitifklinik.tr/platform-admin/login', [
+    'REMOTE_ADDR' => '173.245.48.10',
+    'HTTP_CLIENT_IP' => '1.1.1.1',
+    'HTTP_CF_CONNECTING_IP' => '203.0.113.42',
+]);
+$assert($rlMw->getClientIp($reqCf) === '203.0.113.42', 'RateLimitMiddleware trusts CF-Connecting-IP when REMOTE_ADDR is Cloudflare');
+
+$reqTrustedProxy = $requestFactory->createServerRequest('POST', 'https://pozitifklinik.tr/platform-admin/login', [
+    'REMOTE_ADDR' => '10.0.0.5',
+    'HTTP_CLIENT_IP' => '1.1.1.1',
+    'HTTP_X_FORWARDED_FOR' => '198.51.100.1, 203.0.113.99, 10.0.0.2',
+]);
+$assert($rlMw->getClientIp($reqTrustedProxy) === '203.0.113.99', 'RateLimitMiddleware picks rightmost untrusted X-Forwarded-For IP behind TRUSTED_PROXIES and ignores HTTP_CLIENT_IP');
+
+// ======================================================
+// 10. Cycle #7 P1: admin Role Gate on Clinic Settings & SMS Mutations
+// ======================================================
+$stubTenantRepo = new class extends TenantRepository {
+    public bool $throwOnUpdate = false;
+    public function __construct() {}
+    public function getBasicInfo(int $clinicId): ?array { return ['id' => $clinicId, 'name' => 'Demo Klinik']; }
+    public function getDisplayConfig(int $clinicId): array { return ['modules' => []]; }
+    public function updateBasicInfo(int $clinicId, array $data): bool
+    {
+        if ($this->throwOnUpdate) {
+            throw new \RuntimeException('SQLSTATE[42S02]: secret_internal_table_leak');
+        }
+        return true;
+    }
+    public function updateDisplayConfig(int $clinicId, array $config): bool { return true; }
+};
+$stubLoggerSvc = new class extends \App\Core\Service\LoggerService {
+    public function __construct() {}
+    public function getLogger(?int $clinicId = null): \Psr\Log\LoggerInterface { return new NullLogger(); }
+};
+$ctrlContainer = new class($stubLoggerSvc) implements ContainerInterface {
+    public function __construct(private \App\Core\Service\LoggerService $ls) {}
+    public function get(string $id): mixed
+    {
+        return match ($id) {
+            Database::class => (new ReflectionClass(Database::class))->newInstanceWithoutConstructor(),
+            \App\Core\Service\LoggerService::class => $this->ls,
+            default => null,
+        };
+    }
+    public function has(string $id): bool { return true; }
+};
+$settingsCtrl = new SettingsController(
+    $ctrlContainer,
+    $stubTenantRepo,
+    (new ReflectionClass(\App\Domain\Email\EmailService::class))->newInstanceWithoutConstructor()
+);
+
+foreach (['secretary', 'doctor'] as $nonAdminRole) {
+    $reqRole = $requestFactory->createServerRequest('PUT', '/api/clinic/settings')
+        ->withAttribute('clinic_id', 1)
+        ->withAttribute('jwt_payload', (object) ['sub' => 2, 'clinic_id' => 1, 'role' => $nonAdminRole])
+        ->withParsedBody(['name' => 'Hacked']);
+    $assert($settingsCtrl->updateSettings($reqRole, new Response())->getStatusCode() === 403, "SettingsController::updateSettings blocks {$nonAdminRole} with 403");
+    $assert($settingsCtrl->updateDisplaySettings($reqRole, new Response())->getStatusCode() === 403, "SettingsController::updateDisplaySettings blocks {$nonAdminRole} with 403");
+    $assert($settingsCtrl->getSettings($reqRole, new Response())->getStatusCode() === 200, "SettingsController::getSettings stays open (200) for {$nonAdminRole}");
+    $assert($settingsCtrl->getDisplaySettings($reqRole, new Response())->getStatusCode() === 200, "SettingsController::getDisplaySettings stays open (200) for {$nonAdminRole}");
+}
+
+$stubSmsSvc = new class extends SmsService {
+    public function __construct() {}
+    public function saveSettings(int $clinicId, int $providerId, array $configData): void
+    {
+        throw new \RuntimeException('INTERNAL_SMS_CREDENTIAL_SECRET_LEAK');
+    }
+    public function sendSms(int $clinicId, string $phone, string $message): bool
+    {
+        throw new \RuntimeException('INTERNAL_GATEWAY_TOKEN_LEAK');
+    }
+};
+$smsCtrl = new TenantSmsController(
+    $ctrlContainer,
+    $stubSmsSvc,
+    (new ReflectionClass(SmsRepository::class))->newInstanceWithoutConstructor()
+);
+
+foreach (['secretary', 'doctor'] as $nonAdminRole) {
+    $reqSmsRole = $requestFactory->createServerRequest('PUT', '/api/settings/sms')
+        ->withAttribute('clinic_id', 1)
+        ->withAttribute('jwt_payload', (object) ['sub' => 2, 'clinic_id' => 1, 'role' => $nonAdminRole])
+        ->withParsedBody(['provider_id' => 1, 'config' => ['k' => 'v'], 'phone' => '5551234567']);
+    $assert($smsCtrl->updateSettings($reqSmsRole, new Response())->getStatusCode() === 403, "TenantSmsController::updateSettings blocks {$nonAdminRole} with 403");
+    $assert($smsCtrl->sendTestSms($reqSmsRole, new Response())->getStatusCode() === 403, "TenantSmsController::sendTestSms blocks {$nonAdminRole} with 403");
+}
+
+// ======================================================
+// 11. Cycle #7 P2: Sanitized API JSON Error Responses (No Raw Exception Leak)
+// ======================================================
+$stubTenantRepo->throwOnUpdate = true;
+$reqAdminSettings = $requestFactory->createServerRequest('PUT', '/api/clinic/settings')
+    ->withAttribute('clinic_id', 1)
+    ->withAttribute('jwt_payload', (object) ['sub' => 1, 'clinic_id' => 1, 'role' => 'admin'])
+    ->withParsedBody([
+        'name' => 'Valid Clinic',
+        'phone' => null,
+        'email' => null,
+        'website' => null,
+        'address' => null,
+        'province_id' => null,
+        'district_id' => null,
+        'tax_office' => null,
+        'tax_number' => null,
+        'description' => null,
+        'working_hours' => null,
+    ]);
+$resSettingsErr = $settingsCtrl->updateSettings($reqAdminSettings, new Response());
+$assert(
+    $resSettingsErr->getStatusCode() === 500
+    && !str_contains((string) $resSettingsErr->getBody(), 'secret_internal_table_leak'),
+    'SettingsController::updateSettings sanitizes 500 exception message'
+);
+
+$reqAdminSms = $requestFactory->createServerRequest('PUT', '/api/settings/sms')
+    ->withAttribute('clinic_id', 1)
+    ->withAttribute('jwt_payload', (object) ['sub' => 1, 'clinic_id' => 1, 'role' => 'admin'])
+    ->withParsedBody(['provider_id' => 1, 'config' => ['k' => 'v'], 'phone' => '5551234567']);
+$resSmsSaveErr = $smsCtrl->updateSettings($reqAdminSms, new Response());
+$resSmsTestErr = $smsCtrl->sendTestSms($reqAdminSms, new Response());
+$assert(
+    $resSmsSaveErr->getStatusCode() === 500
+    && !str_contains((string) $resSmsSaveErr->getBody(), 'INTERNAL_SMS_CREDENTIAL_SECRET_LEAK')
+    && $resSmsTestErr->getStatusCode() === 500
+    && !str_contains((string) $resSmsTestErr->getBody(), 'INTERNAL_GATEWAY_TOKEN_LEAK'),
+    'TenantSmsController sanitizes 500 exception messages on updateSettings and sendTestSms'
+);
+
+$reqBadJwt = $requestFactory->createServerRequest('GET', 'https://pozitifklinik.tr/api/patients')
+    ->withHeader('Authorization', 'Bearer malformed.jwt');
+$resBadTenantJwt = $tenantMwCookie->process($reqBadJwt, $okHandler);
+$resBadPlatJwt = $mwAnon->process($reqBadJwt, $okHandler);
+$assert(
+    $resBadTenantJwt->getStatusCode() === 401
+    && !str_contains((string) $resBadTenantJwt->getBody(), 'Wrong number of segments')
+    && $resBadPlatJwt->getStatusCode() === 401
+    && !str_contains((string) $resBadPlatJwt->getBody(), 'Wrong number of segments'),
+    'TenantMiddleware and PlatformAdminMiddleware sanitize JWT exception messages'
+);
 
 // Cleanup temp test dir
 $it = new RecursiveIteratorIterator(

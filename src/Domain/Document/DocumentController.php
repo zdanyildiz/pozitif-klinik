@@ -80,7 +80,7 @@ class DocumentController extends BaseController
                 'examination_id' => $examinationId,
                 'error' => $e->getMessage()
             ]);
-            return $this->error($response, 'PDF oluşturulurken bir hata oluştu: ' . $e->getMessage(), 500);
+            return $this->error($response, 'PDF oluşturulurken bir hata oluştu.', 500);
         }
     }
 
@@ -134,8 +134,14 @@ class DocumentController extends BaseController
             return $response
                 ->withHeader('Content-Type', 'text/html; charset=utf-8');
 
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 404);
         } catch (\Exception $e) {
-            return $this->error($response, $e->getMessage(), 500);
+            $this->getLogger($clinicId)->error("Epikriz önizleme hatası", [
+                'examination_id' => $examinationId,
+                'error' => $e->getMessage()
+            ]);
+            return $this->error($response, 'Epikriz önizlemesi oluşturulurken bir hata oluştu.', 500);
         }
     }
 
@@ -170,12 +176,14 @@ class DocumentController extends BaseController
                 'message' => 'Epikriz başarıyla oluşturuldu ve kaydedildi'
             ]);
 
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 404);
         } catch (\Exception $e) {
             $this->getLogger($clinicId)->error("Epikriz kaydetme hatası", [
                 'examination_id' => $data['examination_id'] ?? null,
                 'error' => $e->getMessage()
             ]);
-            return $this->error($response, 'Epikriz kaydedilemedi: ' . $e->getMessage(), 500);
+            return $this->error($response, 'Epikriz kaydedilirken bir hata oluştu.', 500);
         }
     }
 
@@ -264,7 +272,11 @@ class DocumentController extends BaseController
                 ->withBody($stream);
 
         } catch (\Exception $e) {
-            return $this->error($response, 'Dosya okuma hatası: ' . $e->getMessage(), 500);
+            $this->getLogger($clinicId)->error("Doküman görüntüleme hatası", [
+                'document_id' => $id,
+                'error' => $e->getMessage()
+            ]);
+            return $this->error($response, 'Dosya okunurken bir hata oluştu.', 500);
         }
     }
 

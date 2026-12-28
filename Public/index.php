@@ -20,10 +20,8 @@ $appDebug = filter_var($_ENV['APP_DEBUG'] ?? false, FILTER_VALIDATE_BOOLEAN);
 ini_set('display_errors', $appDebug ? '1' : '0');
 ini_set('display_startup_errors', $appDebug ? '1' : '0');
 
-// Start Session globally
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+// Start Session globally with hardened cookie & strict mode settings
+\App\Core\Service\SessionService::startSecureSession();
 
 // Instantiate PHP-DI ContainerBuilder
 $containerBuilder = new ContainerBuilder();

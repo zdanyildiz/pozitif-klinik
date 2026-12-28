@@ -21,8 +21,31 @@ class SurgeryRepository
         $this->logger = $logger;
     }
 
+    private function assertForeignKeysBelongToClinic(int $clinicId, int $patientId, int $doctorId): void
+    {
+        $patient = $this->db->fetch(
+            "SELECT id FROM ptn_cards WHERE clinic_id = ? AND id = ?",
+            [$clinicId, $patientId]
+        );
+        if (!$patient) {
+            throw new \InvalidArgumentException('Hasta bu kliniğe ait değil veya bulunamadı.');
+        }
+
+        $doctor = $this->db->fetch(
+            "SELECT id FROM sys_users WHERE clinic_id = ? AND id = ?",
+            [$clinicId, $doctorId]
+        );
+        if (!$doctor) {
+            throw new \InvalidArgumentException('Doktor bu kliniğe ait değil veya bulunamadı.');
+        }
+    }
+
     public function create(int $clinicId, array $data, ?int $userId = null): int
     {
+        $patientId = (int) ($data['patient_id'] ?? 0);
+        $doctorId = (int) ($data['doctor_id'] ?? 0);
+        $this->assertForeignKeysBelongToClinic($clinicId, $patientId, $doctorId);
+
         $sql = "INSERT INTO cln_surgeries (
             clinic_id, patient_id, doctor_id, surgery_date, 
             hospital_name, status, description
@@ -30,8 +53,8 @@ class SurgeryRepository
 
         $this->db->query($sql, [
             $clinicId,
-            $data['patient_id'],
-            $data['doctor_id'],
+            $patientId,
+            $doctorId,
             $data['surgery_date'],
             $data['hospital_name'] ?? null,
             $data['status'] ?? 'planned',
@@ -61,8 +84,8 @@ class SurgeryRepository
                     p.name as patient_name_encrypted,
                     u.name as doctor_name
                 FROM cln_surgeries s
-                JOIN ptn_cards p ON s.patient_id = p.id
-                JOIN sys_users u ON s.doctor_id = u.id
+                JOIN ptn_cards p ON s.patient_id = p.id AND p.clinic_id = s.clinic_id
+                JOIN sys_users u ON s.doctor_id = u.id AND u.clinic_id = s.clinic_id
                 WHERE s.clinic_id = ?";
 
         $params = [$clinicId];
@@ -107,8 +130,8 @@ class SurgeryRepository
                     p.tc_no_hash,
                     u.name as doctor_name
                 FROM cln_surgeries s
-                JOIN ptn_cards p ON s.patient_id = p.id
-                JOIN sys_users u ON s.doctor_id = u.id
+                JOIN ptn_cards p ON s.patient_id = p.id AND p.clinic_id = s.clinic_id
+                JOIN sys_users u ON s.doctor_id = u.id AND u.clinic_id = s.clinic_id
                 WHERE s.clinic_id = ? AND s.id = ?";
 
         $result = $this->db->fetch($sql, [$clinicId, $id]);
@@ -126,6 +149,10 @@ class SurgeryRepository
 
     public function update(int $clinicId, int $id, array $data, ?int $userId = null): bool
     {
+        $patientId = (int) ($data['patient_id'] ?? 0);
+        $doctorId = (int) ($data['doctor_id'] ?? 0);
+        $this->assertForeignKeysBelongToClinic($clinicId, $patientId, $doctorId);
+
         $oldRecord = $this->findById($clinicId, $id);
 
         $sql = "UPDATE cln_surgeries SET 
@@ -138,8 +165,8 @@ class SurgeryRepository
                 WHERE clinic_id = ? AND id = ?";
 
         $this->db->query($sql, [
-            $data['patient_id'],
-            $data['doctor_id'],
+            $patientId,
+            $doctorId,
             $data['surgery_date'],
             $data['hospital_name'] ?? null,
             $data['status'] ?? 'planned',

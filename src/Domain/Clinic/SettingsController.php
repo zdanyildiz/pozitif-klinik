@@ -64,6 +64,10 @@ class SettingsController extends BaseController
     #[Route('PUT', '')]
     public function updateSettings(Request $request, Response $response): Response
     {
+        if (($this->getJwtPayload($request)->role ?? '') !== 'admin') {
+            return $this->forbiddenResponse($response, 'Bu işlem için Klinik Yöneticisi (admin) yetkisi gereklidir.');
+        }
+
         $clinicId = (int) $this->getClinicId($request);
         $body = $request->getParsedBody();
 
@@ -90,7 +94,8 @@ class SettingsController extends BaseController
         } catch (\Respect\Validation\Exceptions\NestedValidationException $e) {
             return $this->validationErrorResponse($response, $e->getMessages());
         } catch (\Throwable $e) {
-            return $this->error($response, $e->getMessage(), 500);
+            $this->getLogger($clinicId)->error('Clinic settings update failed', ['error' => $e->getMessage()]);
+            return $this->error($response, 'Klinik ayarları güncellenirken bir hata oluştu.', 500);
         }
     }
 
@@ -133,6 +138,10 @@ class SettingsController extends BaseController
     #[Route('PUT', '/display')]
     public function updateDisplaySettings(Request $request, Response $response): Response
     {
+        if (($this->getJwtPayload($request)->role ?? '') !== 'admin') {
+            return $this->forbiddenResponse($response, 'Bu işlem için Klinik Yöneticisi (admin) yetkisi gereklidir.');
+        }
+
         $clinicId = (int) $this->getClinicId($request);
         $body = $request->getParsedBody();
 

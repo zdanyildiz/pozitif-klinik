@@ -32,7 +32,7 @@ class ExaminationRepository
                     e.created_at,
                     u.name as doctor_name
                 FROM cln_examinations e
-                LEFT JOIN sys_users u ON e.doctor_user_id = u.id
+                LEFT JOIN sys_users u ON e.doctor_user_id = u.id AND u.clinic_id = e.clinic_id
                 WHERE e.clinic_id = :cid1 AND e.patient_id = :pid1
             )
             UNION ALL
@@ -55,13 +55,13 @@ class ExaminationRepository
                     a.appointment_date as created_at,
                     u.name as doctor_name
                 FROM cln_appointments a
-                LEFT JOIN sys_users u ON a.doctor_id = u.id
+                LEFT JOIN sys_users u ON a.doctor_id = u.id AND u.clinic_id = a.clinic_id
                 WHERE a.clinic_id = :cid2 
                   AND a.patient_id = :pid2
                   AND (a.status != 'cancelled' OR a.status IS NULL)
                   AND a.id NOT IN (
                       SELECT appointment_id FROM cln_examinations 
-                      WHERE patient_id = :pid3 AND appointment_id IS NOT NULL
+                      WHERE clinic_id = :cid3 AND patient_id = :pid3 AND appointment_id IS NOT NULL
                   )
             )
             ORDER BY created_at DESC
@@ -74,6 +74,7 @@ class ExaminationRepository
             'pid1' => $patientId,
             'cid2' => $clinicId,
             'pid2' => $patientId,
+            'cid3' => $clinicId,
             'pid3' => $patientId
         ]);
         $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -85,7 +86,7 @@ class ExaminationRepository
         $stmt = $this->db->getConnection()->prepare("
             SELECT e.*, u.name as doctor_name
             FROM cln_examinations e
-            LEFT JOIN sys_users u ON e.doctor_user_id = u.id
+            LEFT JOIN sys_users u ON e.doctor_user_id = u.id AND u.clinic_id = e.clinic_id
             WHERE e.clinic_id = :clinic_id AND e.id = :id
         ");
         $stmt->execute([
@@ -101,7 +102,7 @@ class ExaminationRepository
         $stmt = $this->db->getConnection()->prepare("
             SELECT e.*, u.name as doctor_name
             FROM cln_examinations e
-            LEFT JOIN sys_users u ON e.doctor_user_id = u.id
+            LEFT JOIN sys_users u ON e.doctor_user_id = u.id AND u.clinic_id = e.clinic_id
             WHERE e.clinic_id = :clinic_id AND e.appointment_id = :appointment_id
             ORDER BY e.id DESC
             LIMIT 1
@@ -114,8 +115,40 @@ class ExaminationRepository
         return $result ? $this->decryptExaminationData($result) : null;
     }
 
+    public function assertForeignKeysBelongToClinic(int $clinicId, ?int $patientId, ?int $appointmentId = null): void
+    {
+        if ($patientId !== null) {
+            $patient = $this->db->fetch(
+                "SELECT id FROM ptn_cards WHERE clinic_id = ? AND id = ?",
+                [$clinicId, $patientId]
+            );
+            if (!$patient) {
+                throw new \InvalidArgumentException('Hasta bu kliniğe ait değil veya bulunamadı.');
+            }
+        }
+
+        if ($appointmentId !== null && $appointmentId > 0) {
+            $appointment = $this->db->fetch(
+                "SELECT id, patient_id FROM cln_appointments WHERE clinic_id = ? AND id = ?",
+                [$clinicId, $appointmentId]
+            );
+            if (!$appointment) {
+                throw new \InvalidArgumentException('Randevu bu kliniğe ait değil veya bulunamadı.');
+            }
+            if ($patientId !== null && (int) $appointment['patient_id'] !== $patientId) {
+                throw new \InvalidArgumentException('Randevu bu hastaya ait değil.');
+            }
+        }
+    }
+
     public function create(array $data): int
     {
+        $clinicId = (int) ($data['clinic_id'] ?? 0);
+        $patientId = (int) ($data['patient_id'] ?? 0);
+        $appointmentId = !empty($data['appointment_id']) ? (int) $data['appointment_id'] : null;
+
+        $this->assertForeignKeysBelongToClinic($clinicId, $patientId, $appointmentId);
+
         $sql = "INSERT INTO cln_examinations (
                     clinic_id, patient_id, doctor_user_id, 
                     complaint, story, bulgular, 
@@ -130,8 +163,8 @@ class ExaminationRepository
 
         $stmt = $this->db->getConnection()->prepare($sql);
         $stmt->execute([
-            'clinic_id' => $data['clinic_id'],
-            'patient_id' => $data['patient_id'],
+            'clinic_id' => $clinicId,
+            'patient_id' => $patientId,
             'doctor_user_id' => $data['doctor_user_id'],
             'complaint' => $this->crypto->encryptSafe($data['complaint'] ?? null),
             'story' => $this->crypto->encryptSafe($data['anamnez'] ?? $data['story'] ?? null),
@@ -140,7 +173,7 @@ class ExaminationRepository
             'treatment' => $this->crypto->encryptSafe($data['treatment'] ?? null),
             'result_note' => $this->crypto->encryptSafe($data['result_note'] ?? null),
             'lab_result_text' => $this->crypto->encryptSafe($data['lab_result_text'] ?? null),
-            'appointment_id' => $data['appointment_id'] ?? null,
+            'appointment_id' => $appointmentId,
             'specialty_code' => $data['specialty_code'] ?? null,
             'specialty_data' => $this->crypto->encryptSafe(is_array($data['specialty_data'] ?? null) ? json_encode($data['specialty_data']) : ($data['specialty_data'] ?? null))
         ]);
@@ -150,6 +183,11 @@ class ExaminationRepository
 
     public function update(int $clinicId, int $id, array $data): bool
     {
+        $patientId = !empty($data['patient_id']) ? (int) $data['patient_id'] : null;
+        $appointmentId = !empty($data['appointment_id']) ? (int) $data['appointment_id'] : null;
+        if ($patientId !== null || $appointmentId !== null) {
+            $this->assertForeignKeysBelongToClinic($clinicId, $patientId, $appointmentId);
+        }
         $sql = "UPDATE cln_examinations SET 
                     complaint = :complaint,
                     story = :story,

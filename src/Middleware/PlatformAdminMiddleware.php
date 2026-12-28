@@ -11,6 +11,7 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface as RequestHandler;
 use Slim\Psr7\Response as SlimResponse;
+use App\Core\Security\SameOriginGuard;
 use App\Core\Service\SessionService;
 
 class PlatformAdminMiddleware implements MiddlewareInterface
@@ -37,10 +38,8 @@ class PlatformAdminMiddleware implements MiddlewareInterface
                 }
 
                 // Cookie tabanlı oturumda durum değiştiren istekler için aynı-köken (CSRF) kontrolü
-                if (in_array(strtoupper($request->getMethod()), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
-                    if (!$this->hasValidSameOrigin($request)) {
-                        return $this->errorResponse('Geçersiz istek kaynağı (CSRF koruması)', 403);
-                    }
+                if (SameOriginGuard::isStateChanging($request) && !SameOriginGuard::hasValidSameOrigin($request)) {
+                    return $this->errorResponse('Geçersiz istek kaynağı (CSRF koruması)', 403);
                 }
 
                 $userId = (int) $this->session->get('user_id');
@@ -80,34 +79,11 @@ class PlatformAdminMiddleware implements MiddlewareInterface
             $request = $request->withAttribute('jwt_payload', $decoded);
 
         } catch (\Exception $e) {
-            return $this->errorResponse('Token geçersiz veya süresi dolmuş. Hata: ' . $e->getMessage(), 401);
+            error_log('[PlatformAdminMiddleware] Token verification failed: ' . $e->getMessage());
+            return $this->errorResponse('Token geçersiz veya süresi dolmuş.', 401);
         }
 
         return $handler->handle($request);
-    }
-
-    /**
-     * Cookie tabanlı oturumda durum değiştiren istekler için Origin/Referer doğrulaması.
-     */
-    private function hasValidSameOrigin(Request $request): bool
-    {
-        $expectedHost = strtolower($request->getUri()->getHost());
-        if ($expectedHost === '') {
-            return false;
-        }
-
-        $origin = trim($request->getHeaderLine('Origin'));
-        $source = $origin !== '' ? $origin : trim($request->getHeaderLine('Referer'));
-        if ($source === '') {
-            return false;
-        }
-
-        $sourceHost = parse_url($source, PHP_URL_HOST);
-        if (!is_string($sourceHost) || $sourceHost === '') {
-            return false;
-        }
-
-        return strtolower($sourceHost) === $expectedHost;
     }
 
     /**

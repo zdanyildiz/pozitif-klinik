@@ -65,7 +65,11 @@ class SurgeryController extends BaseController
             return $this->error($response, 'Hasta, Doktor ve Tarih alanları zorunludur.', 400);
         }
 
-        $id = $this->repository->create($clinicId, $data, $userId);
+        try {
+            $id = $this->repository->create($clinicId, $data, $userId);
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
+        }
 
         return $this->success($response, ['id' => $id], 'Ameliyat başarıyla planlandı.', 201);
     }
@@ -82,7 +86,11 @@ class SurgeryController extends BaseController
             return $this->error($response, 'Hasta, Doktor ve Tarih alanları zorunludur.', 400);
         }
 
-        $this->repository->update($clinicId, $id, $data, $userId);
+        try {
+            $this->repository->update($clinicId, $id, $data, $userId);
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
+        }
 
         return $this->success($response, null, 'Ameliyat bilgileri güncellendi.');
     }

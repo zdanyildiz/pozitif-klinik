@@ -6,6 +6,7 @@ namespace App\Domain\Platform;
 
 use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
+use App\Core\Attributes\Middleware;
 use App\Core\BaseController;
 use Firebase\JWT\JWT;
 use Psr\Http\Message\ResponseInterface as Response;
@@ -40,6 +41,7 @@ class PlatformAuthController extends BaseController
      * @return Response
      */
     #[Route('POST', '/login')]
+    #[Middleware(\App\Core\Middleware\RateLimitMiddleware::class)]
     public function login(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody();

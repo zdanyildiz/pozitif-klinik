@@ -45,13 +45,16 @@ class FileService
         UploadedFileInterface $file,
         int $clinicId,
         string $module,
-        int $relatedId,
+        ?int $relatedId,
         ?int $userId,
         ?string $displayName = null,
         string $fileCategory = 'other'
     ): array {
+        // 0. İlgili kayıt sahipliğini fiziksel yazmadan önce doğrula (cross-tenant IDOR önlemi)
+        $this->repository->assertRelatedRecordBelongsToClinic($clinicId, $module, $relatedId);
+
         // 1. Fiziksel Kayıt (Yeni Standartlara Göre Modül Bazlı)
-        if ($module === 'patient') {
+        if ($module === 'patient' && $relatedId !== null && $relatedId > 0) {
             // Hasta dosyası: tenants/{cid}/uploads/patients/{pid}/
             $storageResult = $this->storage->savePatientFile($file, $clinicId, $relatedId);
         } elseif ($module === 'personnel') {

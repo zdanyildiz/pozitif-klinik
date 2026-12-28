@@ -155,15 +155,18 @@ class ExaminationController extends BaseController
     #[Route('POST', '')]
     public function createExamination(Request $request, Response $response): Response
     {
-        $data = $request->getParsedBody();
-        $clinicId = $this->getClinicId($request);
+        $data = $request->getParsedBody() ?? [];
+        $clinicId = (int) $this->getClinicId($request);
         $userId = $this->getUserId($request);
-        $appointmentId = isset($data['appointment_id']) ? (int) $data['appointment_id'] : null;
+        $patientId = !empty($data['patient_id']) ? (int) $data['patient_id'] : 0;
+        $appointmentId = !empty($data['appointment_id']) ? (int) $data['appointment_id'] : null;
 
         $data['clinic_id'] = $clinicId;
         $data['doctor_user_id'] = $userId;
 
         try {
+            $this->repository->assertForeignKeysBelongToClinic($clinicId, $patientId, $appointmentId);
+
             // Audit Trail Kontrolü: Aynı randevu için son kaydı al
             if ($appointmentId) {
                 $lastExam = $this->repository->findByAppointmentId($clinicId, $appointmentId);
@@ -206,8 +209,15 @@ class ExaminationController extends BaseController
             }
 
             return $this->createdResponse($response, ['id' => $id], 'Muayene ilerleme notu kaydedildi');
+        } catch (\InvalidArgumentException $e) {
+            return $this->error($response, $e->getMessage(), 400);
         } catch (\Exception $e) {
-            return $this->error($response, $e->getMessage(), 500);
+            $this->logger->getLogger($clinicId)->error('Examination save failed', [
+                'error' => $e->getMessage(),
+                'user_id' => $userId,
+                'appointment_id' => $appointmentId
+            ]);
+            return $this->error($response, 'Muayene kaydı sırasında bir hata oluştu.', 500);
         }
     }
 
@@ -215,9 +225,9 @@ class ExaminationController extends BaseController
     public function updateExamination(Request $request, Response $response, array $args): Response
     {
         $id = (int) $args['id'];
-        $clinicId = $this->getClinicId($request);
+        $clinicId = (int) $this->getClinicId($request);
         $userId = $this->getUserId($request);
-        $data = $request->getParsedBody();
+        $data = $request->getParsedBody() ?? [];
 
         // 1. Ayarı Kontrol Et
         $displayConfig = $this->tenantRepository->getDisplayConfig($clinicId);
@@ -230,8 +240,19 @@ class ExaminationController extends BaseController
                 return $this->error($response, 'Muayene kaydı bulunamadı', 404);
             }
 
-            // Doğrudan güncelle
-            $this->repository->update($clinicId, $id, $data);
+            try {
+                // Doğrudan güncelle
+                $this->repository->update($clinicId, $id, $data);
+            } catch (\InvalidArgumentException $e) {
+                return $this->error($response, $e->getMessage(), 400);
+            } catch (\Exception $e) {
+                $this->logger->getLogger($clinicId)->error('Examination update failed', [
+                    'error' => $e->getMessage(),
+                    'examination_id' => $id,
+                    'user_id' => $userId
+                ]);
+                return $this->error($response, 'Muayene güncellenirken bir hata oluştu.', 500);
+            }
 
             $this->logger->getLogger($clinicId)->info("Geçmiş muayene kaydı düzenlendi (Zaman Tüneli): ID $id", [
                 'user_id' => $userId,

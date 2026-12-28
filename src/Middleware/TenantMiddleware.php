@@ -8,6 +8,7 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use Firebase\JWT\ExpiredException;
 use Firebase\JWT\SignatureInvalidException;
+use App\Core\Security\SameOriginGuard;
 use App\Core\Service\SessionService;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -69,6 +70,11 @@ class TenantMiddleware implements MiddlewareInterface
             $this->logger->warning("[TenantMiddleware] Authorization header is EMPTY.");
             // SSR (Session) desteği ekle
             if ($this->session->has('clinic_id')) {
+                // Cookie tabanlı oturumda durum değiştiren istekler için aynı-köken (CSRF) kontrolü
+                if (SameOriginGuard::isStateChanging($request) && !SameOriginGuard::hasValidSameOrigin($request)) {
+                    return $this->forbiddenResponse('Geçersiz istek kaynağı (CSRF koruması)');
+                }
+
                 $clinicId = (int) $this->session->get('clinic_id');
                 $userId = (int) $this->session->get('user_id');
                 $this->logger->debug("[TenantMiddleware] Session based auth used. ClinicID: $clinicId, UserID: $userId");
@@ -129,7 +135,7 @@ class TenantMiddleware implements MiddlewareInterface
             return $this->unauthorizedResponse('Geçersiz token imzası');
         } catch (\Exception $e) {
             $this->logger->error("[TenantMiddleware] Token Verification Failed: " . $e->getMessage());
-            return $this->unauthorizedResponse('Token doğrulama hatası: ' . $e->getMessage());
+            return $this->unauthorizedResponse('Token doğrulanamadı');
         }
 
         // 6. İsteği bir sonraki katmana ilet (Try-catch dışında, böylece uygulama hataları bastırılmaz)

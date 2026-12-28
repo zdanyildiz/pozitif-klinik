@@ -113,8 +113,11 @@ class UserController extends BaseController
             return $this->error($response, 'Kendi hesabınızı silemezsiniz.', 400);
         }
 
-        // Hiyerarşi Kuralı: Admin başka bir admini silememeli (Opsiyonel ama güvenlik için ekliyoruz)
-        $roleToDelete = $this->userRepository->findRoleById($userIdToDelete);
+        // Hiyerarşi Kuralı: Admin başka bir admini silememeli (klinik bazlı izole)
+        $roleToDelete = $this->userRepository->findRoleById($userIdToDelete, $clinicId);
+        if ($roleToDelete === null) {
+            return $this->notFoundResponse($response, 'Kullanıcı bulunamadı.');
+        }
         if ($roleToDelete === 'admin') {
             return $this->error($response, 'Başka bir yöneticiyi silemezsiniz.', 403);
         }
