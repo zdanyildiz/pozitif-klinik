@@ -95,7 +95,7 @@ class DocumentService
         }
 
         // 5. Doktor bilgisi
-        $doctor = $this->getDoctorInfo((int) ($examination['doctor_user_id'] ?? 0));
+        $doctor = $this->getDoctorInfo((int) ($examination['doctor_user_id'] ?? 0), $clinicId);
 
         // 6. Muayene tarihini formatla
         $examination['date'] = date('d.m.Y', strtotime($examination['created_at']));
@@ -115,9 +115,24 @@ class DocumentService
      */
     public function renderTemplate(array $template, array $data): string
     {
-        // Twig Environment'ı string şablonlarla kullanabilmek için
-        $loader = $this->twig->getEnvironment()->getLoader();
-        $env = $this->twig->getEnvironment();
+        // İzole sandbox Twig ortamı: şablon içi SSTI/RCE engelleme (uygulama geneli Twig'e dokunulmaz)
+        $policy = new \Twig\Sandbox\SecurityPolicy(
+            ['if', 'for', 'set'],
+            [
+                'escape', 'date', 'length', 'nl2br', 'default',
+                'upper', 'lower', 'trim', 'number_format', 'round',
+                'join', 'replace', 'title', 'capitalize',
+            ],
+            [],
+            [],
+            []
+        );
+
+        $env = new \Twig\Environment(new \Twig\Loader\ArrayLoader(), [
+            'cache' => false,
+            'autoescape' => 'html',
+        ]);
+        $env->addExtension(new \Twig\Extension\SandboxExtension($policy, true));
 
         // HTML parçalarını birleştir
         $fullHtml = '';
@@ -332,14 +347,14 @@ class DocumentService
     /**
      * Doktor bilgisini getirir
      */
-    private function getDoctorInfo(int $userId): array
+    private function getDoctorInfo(int $userId, int $clinicId): array
     {
-        if ($userId <= 0) {
+        if ($userId <= 0 || $clinicId <= 0) {
             return ['name' => 'Belirtilmemiş', 'specialty' => null];
         }
 
-        $sql = "SELECT name, role FROM sys_users WHERE id = ?";
-        $user = $this->db->fetch($sql, [$userId]);
+        $sql = "SELECT name, role FROM sys_users WHERE id = ? AND clinic_id = ?";
+        $user = $this->db->fetch($sql, [$userId, $clinicId]);
 
         return [
             'name' => $user['name'] ?? 'Belirtilmemiş',

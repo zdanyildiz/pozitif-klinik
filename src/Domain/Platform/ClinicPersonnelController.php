@@ -80,7 +80,8 @@ class ClinicPersonnelController extends BaseController
             ]);
             return $this->createdResponse($response, ['id' => $id], 'Personel oluşturuldu.');
         } catch (Throwable $e) {
-            return $this->error($response, 'Kullanıcı oluşturulurken bir hata oluştu: ' . $e->getMessage());
+            error_log('[ClinicPersonnelController::create] ' . $e->getMessage());
+            return $this->error($response, 'Kullanıcı oluşturulurken bir hata oluştu.', 500);
         }
     }
 
@@ -120,7 +121,8 @@ class ClinicPersonnelController extends BaseController
             $this->userRepository->update($clinicId, $userId, $data);
             return $this->success($response, null, 'Personel güncellendi.');
         } catch (Throwable $e) {
-            return $this->error($response, 'Güncelleme sırasında bir hata oluştu: ' . $e->getMessage());
+            error_log('[ClinicPersonnelController::update] ' . $e->getMessage());
+            return $this->error($response, 'Güncelleme sırasında bir hata oluştu.', 500);
         }
     }
 
@@ -137,7 +139,8 @@ class ClinicPersonnelController extends BaseController
             $this->userRepository->delete($clinicId, $userId);
             return $this->success($response, null, 'Personel silindi.');
         } catch (Throwable $e) {
-            return $this->error($response, 'Silme sırasında bir hata oluştu.');
+            error_log('[ClinicPersonnelController::delete] ' . $e->getMessage());
+            return $this->error($response, 'Silme sırasında bir hata oluştu.', 500);
         }
     }
 }

@@ -15,6 +15,7 @@ use App\Domain\Activity\ActivityLogger;
 use App\Domain\Appointment\AppointmentRepository;
 use App\Domain\Clinic\SettingsController;
 use App\Domain\Document\DocumentRepository;
+use App\Domain\Document\DocumentService;
 use App\Domain\Examination\ExaminationRepository;
 use App\Domain\File\FileController;
 use App\Domain\File\FileRepository;
@@ -22,8 +23,10 @@ use App\Domain\File\FileService;
 use App\Domain\Finance\PaymentRepository;
 use App\Domain\Lab\LabRepository;
 use App\Domain\Patient\PatientRepository;
+use App\Domain\Platform\ClinicPersonnelController;
 use App\Domain\Platform\PlatformAuthController;
 use App\Domain\Platform\TenantRepository;
+use App\Domain\Sms\PlatformSmsController;
 use App\Domain\Sms\SmsRepository;
 use App\Domain\Sms\SmsService;
 use App\Domain\Sms\TenantSmsController;
@@ -808,6 +811,287 @@ $assert(
     && $resBadPlatJwt->getStatusCode() === 401
     && !str_contains((string) $resBadPlatJwt->getBody(), 'Wrong number of segments'),
     'TenantMiddleware and PlatformAdminMiddleware sanitize JWT exception messages'
+);
+
+// ======================================================
+// 12. Cycle #12 Pass #3: Twig Sandbox SSTI, UserController Hierarchy/Self-Lockout,
+//     getDoctorInfo Clinic Scoping, and Sanitized Platform Error Responses
+// ======================================================
+
+// 12a. DocumentService::renderTemplate Twig sandbox + legitimate epicrisis render
+$slimTwig = new \Slim\Views\Twig(new \Twig\Loader\ArrayLoader(['app.twig' => 'app-ok']));
+$docService = new DocumentService(
+    $docRepo,
+    $ptRepo,
+    $examRepo,
+    $labRepo,
+    $stubTenantRepo,
+    $noCrypto,
+    $slimTwig,
+    new NullLogger(),
+    $fakeDb,
+    $storage
+);
+
+$legitTemplate = [
+    'css_styles' => 'body { font-size: 11pt; }',
+    'header_html' => '<h1>{{ clinic.name|upper }}</h1>',
+    'content_html' => '{% set count = diagnoses|length %}'
+        . '{% if count > 0 %}<ul>{% for d in diagnoses %}<li>{{ d.code }} - {{ d.name }}</li>{% endfor %}</ul>{% endif %}'
+        . '<p>{{ examination.anamnez|nl2br }}</p>'
+        . '<p>{{ patient.name }}</p>',
+    'footer_html' => '<p>{{ doctor.name|default("Belirtilmemiş") }} | {{ "2026-12-28"|date("d.m.Y") }}</p>',
+];
+$renderedEpicrisis = $docService->renderTemplate($legitTemplate, [
+    'clinic' => ['name' => 'Pozitif Klinik'],
+    'patient' => ['name' => '<script>alert(1)</script>'],
+    'examination' => ['anamnez' => "Satır 1\nSatır 2"],
+    'diagnoses' => [['code' => 'J00', 'name' => 'Akut nazofarenjit']],
+    'doctor' => ['name' => 'Dr. Ayşe'],
+]);
+$assert(
+    str_contains($renderedEpicrisis, 'POZITIF KLINIK') || str_contains($renderedEpicrisis, 'POZİTİF KLİNİK')
+    || str_contains($renderedEpicrisis, 'POZITIF')
+    ,
+    'DocumentService::renderTemplate renders uppercase clinic header'
+);
+$assert(
+    str_contains($renderedEpicrisis, '<li>J00 - Akut nazofarenjit</li>')
+    && str_contains($renderedEpicrisis, "Satır 1<br />\nSatır 2")
+    && str_contains($renderedEpicrisis, '&lt;script&gt;alert(1)&lt;/script&gt;')
+    && !str_contains($renderedEpicrisis, '<script>alert(1)</script>')
+    && str_contains($renderedEpicrisis, 'Dr. Ayşe | 28.12.2026'),
+    'DocumentService::renderTemplate renders legitimate epikriz (if/for/set/length/nl2br/date/autoescape)'
+);
+$assert(
+    !$slimTwig->getEnvironment()->hasExtension(\Twig\Extension\SandboxExtension::class),
+    'DocumentService::renderTemplate does NOT globally sandbox app-wide Twig environment'
+);
+
+foreach ([
+    'filter RCE' => "{{ ['id']|filter('system') }}",
+    'map filter' => "{{ ['id']|map('system') }}",
+    'reduce filter' => "{{ ['id']|reduce('system') }}",
+    'sort filter' => "{{ ['id', 'ls']|sort('system') }}",
+    'raw filter' => "{{ patient.name|raw }}",
+    'function call' => "{{ constant('PHP_VERSION') }}",
+] as $sstiLabel => $sstiPayload) {
+    $sstiBlocked = false;
+    try {
+        $docService->renderTemplate(['content_html' => $sstiPayload], ['patient' => ['name' => '<b>x</b>']]);
+    } catch (\Twig\Sandbox\SecurityError $e) {
+        $sstiBlocked = true;
+    }
+    $assert($sstiBlocked, "DocumentService::renderTemplate blocks Twig SSTI ({$sstiLabel}) with SecurityError");
+}
+
+$objMethodBlocked = false;
+try {
+    $docService->renderTemplate(
+        ['content_html' => '{{ obj.leak() }}'],
+        ['obj' => new class { public function leak(): string { return 'SECRET'; } }]
+    );
+} catch (\Twig\Sandbox\SecurityError $e) {
+    $objMethodBlocked = true;
+}
+$assert($objMethodBlocked, 'DocumentService::renderTemplate blocks arbitrary object method invocation');
+
+// 12b. DocumentService::getDoctorInfo scopes sys_users query by clinic_id
+$getDoctorRef = new ReflectionMethod(DocumentService::class, 'getDoctorInfo');
+$getDoctorRef->setAccessible(true);
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [false];
+$foreignDoc = $getDoctorRef->invoke($docService, 42, 7);
+$assert(
+    $foreignDoc['name'] === 'Belirtilmemiş'
+    && str_contains($fakeDb->queries[0]['sql'], 'clinic_id = ?')
+    && $fakeDb->queries[0]['params'] === [42, 7],
+    'DocumentService::getDoctorInfo scopes doctor lookup by clinic_id and hides foreign doctor'
+);
+
+// 12c. UserController::updateUser hierarchy, self-lockout, and promotion guards
+$reqAdminPut = function (int $targetId, array $body, int $actorId = 1, string $actorRole = 'admin') use ($requestFactory) {
+    return $requestFactory->createServerRequest('PUT', "/api/users/{$targetId}")
+        ->withAttribute('clinic_id', 1)
+        ->withAttribute('jwt_payload', (object) ['sub' => $actorId, 'clinic_id' => 1, 'role' => $actorRole])
+        ->withParsedBody($body);
+};
+
+// Block modifying another admin (403)
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 2, 'clinic_id' => 1, 'username' => 'otheradmin', 'name' => 'Other Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => 1]];
+$resOtherAdmin = $userCtrl->updateUser($reqAdminPut(2, ['username' => 'otheradmin', 'name' => 'Hacked', 'role' => 'doctor', 'is_active' => 0], 1), new Response(), ['id' => '2']);
+$assert($resOtherAdmin->getStatusCode() === 403, 'UserController::updateUser blocks modifying another admin with 403');
+
+// Block self-demotion (400)
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 1, 'clinic_id' => 1, 'username' => 'myadmin', 'name' => 'My Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => 1]];
+$resSelfDemote = $userCtrl->updateUser($reqAdminPut(1, ['username' => 'myadmin', 'name' => 'My Admin', 'role' => 'doctor', 'specialty' => null, 'is_active' => 1], 1), new Response(), ['id' => '1']);
+$assert(in_array($resSelfDemote->getStatusCode(), [400, 403], true), 'UserController::updateUser blocks self-demotion from admin');
+
+// Block self-deactivation with 0 and '0' (400)
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 1, 'clinic_id' => 1, 'username' => 'myadmin', 'name' => 'My Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => 1]];
+$resSelfDeactInt = $userCtrl->updateUser($reqAdminPut(1, ['username' => 'myadmin', 'name' => 'My Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => 0], 1), new Response(), ['id' => '1']);
+$assert(in_array($resSelfDeactInt->getStatusCode(), [400, 403], true), 'UserController::updateUser blocks self-deactivation (is_active=0)');
+
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 1, 'clinic_id' => 1, 'username' => 'myadmin', 'name' => 'My Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => 1]];
+$resSelfDeactStr = $userCtrl->updateUser($reqAdminPut(1, ['username' => 'myadmin', 'name' => 'My Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => '0'], 1), new Response(), ['id' => '1']);
+$assert(in_array($resSelfDeactStr->getStatusCode(), [400, 403], true), 'UserController::updateUser blocks self-deactivation (is_active="0")');
+
+// Permit admin updating own name/username/password/specialty while staying active admin (200)
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [
+    ['id' => 1, 'clinic_id' => 1, 'username' => 'myadmin', 'name' => 'My Admin', 'role' => 'admin', 'specialty' => null, 'is_active' => 1],
+    false, // findByUsername check for new username -> no duplicate
+];
+$resSelfUpdateOk = $userCtrl->updateUser($reqAdminPut(1, [
+    'username' => 'myadmin2',
+    'name' => 'Updated Admin',
+    'role' => 'admin',
+    'specialty' => 'Kardiyoloji',
+    'password' => 'newpass123',
+    'is_active' => 1,
+], 1), new Response(), ['id' => '1']);
+$assert($resSelfUpdateOk->getStatusCode() === 200, 'UserController::updateUser allows admin to update own profile/password/specialty');
+
+// Block promoting doctor/secretary to admin (403)
+foreach (['doctor', 'secretary'] as $nonAdminTargetRole) {
+    $fakeDb->queries = [];
+    $fakeDb->fetchQueue = [['id' => 5, 'clinic_id' => 1, 'username' => 'staff1', 'name' => 'Staff One', 'role' => $nonAdminTargetRole, 'specialty' => null, 'is_active' => 1]];
+    $resPromote = $userCtrl->updateUser($reqAdminPut(5, ['username' => 'staff1', 'name' => 'Staff One', 'role' => 'admin', 'specialty' => null, 'is_active' => 1], 1), new Response(), ['id' => '5']);
+    $assert($resPromote->getStatusCode() === 403, "UserController::updateUser blocks promoting {$nonAdminTargetRole} to admin with 403");
+}
+
+// Permit updating regular staff (secretary -> doctor, deactivate staff) (200)
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['id' => 6, 'clinic_id' => 1, 'username' => 'sec1', 'name' => 'Sec One', 'role' => 'secretary', 'specialty' => null, 'is_active' => 1]];
+$resUpdateStaff = $userCtrl->updateUser($reqAdminPut(6, ['username' => 'sec1', 'name' => 'Dr One', 'role' => 'doctor', 'specialty' => 'Dahiliye', 'is_active' => 0], 1), new Response(), ['id' => '6']);
+$assert($resUpdateStaff->getStatusCode() === 200, 'UserController::updateUser permits admin updating regular staff role/status');
+
+// 12d. Sanitized error responses in ClinicPersonnelController & PlatformSmsController
+$throwingUserRepo = new class($fakeDb, new NullLogger()) extends UserRepository {
+    public function findByUsername(int $clinicId, string $username): ?array { return null; }
+    public function findById(int $clinicId, int $userId): ?array
+    {
+        return ['id' => $userId, 'clinic_id' => $clinicId, 'username' => 'u1', 'name' => 'U1', 'role' => 'secretary', 'specialty' => null, 'is_active' => 1];
+    }
+    public function create(int $clinicId, array $data): int
+    {
+        throw new \RuntimeException('SENSITIVE_DB_CREATE_LEAK_TOKEN');
+    }
+    public function update(int $clinicId, int $userId, array $data): bool
+    {
+        throw new \RuntimeException('SENSITIVE_DB_UPDATE_LEAK_TOKEN');
+    }
+    public function delete(int $clinicId, int $userId): bool
+    {
+        throw new \RuntimeException('SENSITIVE_DB_DELETE_LEAK_TOKEN');
+    }
+};
+$clinicPersonnelCtrl = new ClinicPersonnelController($userCtrlContainer, $throwingUserRepo);
+
+$resCpCreate = $clinicPersonnelCtrl->create(
+    $requestFactory->createServerRequest('POST', '/platform-admin/tenants/1/users')
+        ->withParsedBody(['username' => 'sec1', 'name' => 'Sec', 'password' => 'pass1234', 'role' => 'secretary']),
+    new Response(),
+    ['clinicId' => '1']
+);
+$resCpUpdate = $clinicPersonnelCtrl->update(
+    $requestFactory->createServerRequest('PUT', '/platform-admin/tenants/1/users/5')
+        ->withParsedBody(['name' => 'Updated']),
+    new Response(),
+    ['clinicId' => '1', 'userId' => '5']
+);
+$resCpDelete = $clinicPersonnelCtrl->delete(
+    $requestFactory->createServerRequest('DELETE', '/platform-admin/tenants/1/users/5'),
+    new Response(),
+    ['clinicId' => '1', 'userId' => '5']
+);
+$assert(
+    $resCpCreate->getStatusCode() === 500
+    && !str_contains((string) $resCpCreate->getBody(), 'SENSITIVE_DB_CREATE_LEAK_TOKEN')
+    && $resCpUpdate->getStatusCode() === 500
+    && !str_contains((string) $resCpUpdate->getBody(), 'SENSITIVE_DB_UPDATE_LEAK_TOKEN')
+    && $resCpDelete->getStatusCode() === 500
+    && !str_contains((string) $resCpDelete->getBody(), 'SENSITIVE_DB_DELETE_LEAK_TOKEN'),
+    'ClinicPersonnelController sanitizes exception messages in create/update/delete'
+);
+
+$throwingPlatSmsRepo = new class extends SmsRepository {
+    public function __construct() {}
+    public function getProvider(int $id): ?array
+    {
+        return ['id' => $id, 'driver_key' => 'generic', 'template_config' => json_encode(['url' => 'https://api.example.com'])];
+    }
+};
+$throwingPlatSmsSvc = new class extends SmsService {
+    public function __construct() {}
+    public function updateProvider(int $id, string $name, string $driverKey, array $templateConfig, array $configSchema): void
+    {
+        throw new \RuntimeException('PLAT_SMS_UPDATE_SECRET_LEAK');
+    }
+    public function createProvider(string $name, string $driverKey, array $templateConfig, array $configSchema): int
+    {
+        throw new \RuntimeException('PLAT_SMS_CREATE_SECRET_LEAK');
+    }
+    public function testConnection(string $driverKey, array $config, string $phone): bool
+    {
+        throw new \RuntimeException('PLAT_SMS_TEST_SECRET_LEAK');
+    }
+    public function deleteProvider(int $id): void
+    {
+        throw new \RuntimeException('PLAT_SMS_DELETE_SECRET_LEAK');
+    }
+    public function saveSettings(int $clinicId, int $providerId, array $configData): void
+    {
+        throw new \RuntimeException('PLAT_SMS_SAVE_SECRET_LEAK');
+    }
+};
+$platSmsCtrl = new PlatformSmsController($userCtrlContainer, $throwingPlatSmsRepo, $throwingPlatSmsSvc);
+
+$resPsUpd = $platSmsCtrl->updateProvider(
+    $requestFactory->createServerRequest('PUT', '/platform-admin/sms/providers/1')
+        ->withParsedBody(['name' => 'N', 'driver_key' => 'generic', 'template_config' => ['url' => 'https://a'], 'config_schema' => [['key' => 'k']]]),
+    new Response(),
+    ['id' => '1']
+);
+$resPsCr = $platSmsCtrl->createProvider(
+    $requestFactory->createServerRequest('POST', '/platform-admin/sms/providers')
+        ->withParsedBody(['name' => 'N', 'driver_key' => 'generic', 'template_config' => ['url' => 'https://a'], 'config_schema' => [['key' => 'k']]]),
+    new Response()
+);
+$resPsVal = $platSmsCtrl->validateProvider(
+    $requestFactory->createServerRequest('POST', '/platform-admin/sms/validate-provider')
+        ->withParsedBody(['driver_key' => 'generic', 'template_config' => ['url' => 'https://a'], 'test_values' => ['k' => 'v'], 'test_phone' => '5551234567']),
+    new Response()
+);
+$resPsTest = $platSmsCtrl->testClinicSms(
+    $requestFactory->createServerRequest('POST', '/platform-admin/sms/test/1')
+        ->withParsedBody(['provider_id' => 1, 'phone' => '5551234567', 'config' => ['k' => 'v']]),
+    new Response(),
+    ['clinicId' => '1']
+);
+$resPsDel = $platSmsCtrl->deleteProvider(
+    $requestFactory->createServerRequest('DELETE', '/platform-admin/sms/providers/1'),
+    new Response(),
+    ['id' => '1']
+);
+$resPsSet = $platSmsCtrl->updateClinicSettings(
+    $requestFactory->createServerRequest('PUT', '/platform-admin/sms/settings/1')
+        ->withParsedBody(['provider_id' => 1, 'config' => ['k' => 'v']]),
+    new Response(),
+    ['clinicId' => '1']
+);
+$assert(
+    $resPsUpd->getStatusCode() === 500 && !str_contains((string) $resPsUpd->getBody(), 'PLAT_SMS_UPDATE_SECRET_LEAK')
+    && $resPsCr->getStatusCode() === 500 && !str_contains((string) $resPsCr->getBody(), 'PLAT_SMS_CREATE_SECRET_LEAK')
+    && $resPsVal->getStatusCode() === 400 && !str_contains((string) $resPsVal->getBody(), 'PLAT_SMS_TEST_SECRET_LEAK')
+    && $resPsTest->getStatusCode() === 400 && !str_contains((string) $resPsTest->getBody(), 'PLAT_SMS_TEST_SECRET_LEAK')
+    && $resPsDel->getStatusCode() === 500 && !str_contains((string) $resPsDel->getBody(), 'PLAT_SMS_DELETE_SECRET_LEAK')
+    && $resPsSet->getStatusCode() === 500 && !str_contains((string) $resPsSet->getBody(), 'PLAT_SMS_SAVE_SECRET_LEAK'),
+    'PlatformSmsController sanitizes exception messages across all 6 endpoints'
 );
 
 // Cleanup temp test dir

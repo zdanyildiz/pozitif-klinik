@@ -102,7 +102,8 @@ class PlatformSmsController extends BaseController
 
             return $this->success($response, null, 'SMS Sağlayıcısı güncellendi.');
         } catch (\Exception $e) {
-            return $this->error($response, 'Güncelleme hatası: ' . $e->getMessage(), 500);
+            error_log('[PlatformSmsController::updateProvider] ' . $e->getMessage());
+            return $this->error($response, 'SMS sağlayıcısı güncellenirken bir hata oluştu.', 500);
         }
     }
 
@@ -128,7 +129,8 @@ class PlatformSmsController extends BaseController
 
             return $this->success($response, ['id' => $id], 'SMS Sağlayıcısı başarıyla oluşturuldu.');
         } catch (\Exception $e) {
-            return $this->error($response, 'Sağlayıcı oluşturulurken hata: ' . $e->getMessage(), 500);
+            error_log('[PlatformSmsController::createProvider] ' . $e->getMessage());
+            return $this->error($response, 'SMS sağlayıcısı oluşturulurken bir hata oluştu.', 500);
         }
     }
 
@@ -163,7 +165,8 @@ class PlatformSmsController extends BaseController
             }
 
         } catch (\Exception $e) {
-            return $this->error($response, 'Test başarısız: ' . $e->getMessage(), 400);
+            error_log('[PlatformSmsController::validateProvider] ' . $e->getMessage());
+            return $this->error($response, 'Test SMS gönderimi başarısız oldu.', 400);
         }
     }
 
@@ -221,7 +224,8 @@ class PlatformSmsController extends BaseController
             return $this->error($response, 'Test SMS gönderilemedi.', 500);
 
         } catch (\Exception $e) {
-            return $this->error($response, 'Test hatası: ' . $e->getMessage(), 400);
+            error_log('[PlatformSmsController::testClinicSms] ' . $e->getMessage());
+            return $this->error($response, 'Test SMS gönderimi sırasında bir hata oluştu.', 400);
         }
     }
 
@@ -237,7 +241,8 @@ class PlatformSmsController extends BaseController
             $this->service->deleteProvider($id);
             return $this->success($response, null, 'SMS Sağlayıcısı silindi.');
         } catch (\Exception $e) {
-            return $this->error($response, 'Silme işlemi başarısız: ' . $e->getMessage(), 500);
+            error_log('[PlatformSmsController::deleteProvider] ' . $e->getMessage());
+            return $this->error($response, 'SMS sağlayıcısı silinirken bir hata oluştu.', 500);
         }
     }
 
@@ -297,7 +302,8 @@ class PlatformSmsController extends BaseController
             return $this->success($response, null, 'SMS ayarları güncellendi.');
 
         } catch (\Exception $e) {
-            return $this->error($response, 'Ayarlar kaydedilirken hata oluştu: ' . $e->getMessage(), 500);
+            error_log('[PlatformSmsController::updateClinicSettings] ' . $e->getMessage());
+            return $this->error($response, 'SMS ayarları kaydedilirken bir hata oluştu.', 500);
         }
     }
 }

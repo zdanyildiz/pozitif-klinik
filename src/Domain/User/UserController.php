@@ -141,16 +141,33 @@ class UserController extends BaseController
 
         $clinicId = (int) $this->getClinicId($request);
         $userId = (int) $args['id'];
-        $data = $request->getParsedBody();
-
-        $clinicId = (int) $this->getClinicId($request);
-        $userId = (int) $args['id'];
+        $currentUserId = (int) $this->getUserId($request);
         $data = $request->getParsedBody();
 
         // Mevcut kullanıcıyı kontrol et
         $existingUser = $this->userRepository->findById($clinicId, $userId);
         if (!$existingUser) {
             return $this->notFoundResponse($response, 'Kullanıcı bulunamadı.');
+        }
+
+        // Hiyerarşi Kuralı: Admin başka bir admini güncelleyemez
+        if (($existingUser['role'] ?? '') === 'admin' && $userId !== $currentUserId) {
+            return $this->forbiddenResponse($response, 'Başka bir yöneticiyi güncelleyemezsiniz.');
+        }
+
+        // Hiyerarşi Kuralı: Yönetici olmayan kullanıcı admin rolüne yükseltilemez
+        if (is_array($data) && ($existingUser['role'] ?? '') !== 'admin' && ($data['role'] ?? null) === 'admin') {
+            return $this->forbiddenResponse($response, 'Kullanıcıya Klinik Yöneticisi (admin) rolü atayamazsınız.');
+        }
+
+        // Kendi hesabını kilitleme koruması (rol düşürme veya pasifleştirme engeli)
+        if ($userId === $currentUserId && is_array($data)) {
+            if (array_key_exists('role', $data) && $data['role'] !== 'admin') {
+                return $this->error($response, 'Kendi yönetici yetkinizi düşüremezsiniz.', 400);
+            }
+            if (array_key_exists('is_active', $data) && $data['is_active'] !== null && $data['is_active'] !== '' && ($data['is_active'] === false || (int) $data['is_active'] === 0)) {
+                return $this->error($response, 'Kendi hesabınızı pasif hale getiremezsiniz.', 400);
+            }
         }
 
         // Validasyon - şifre opsiyonel
@@ -177,6 +194,11 @@ class UserController extends BaseController
 
         try {
             $validator->assert($data);
+
+            // Kendi yönetici yetkisini düşürme engeli
+            if ($userId === $currentUserId && $data['role'] !== 'admin') {
+                return $this->error($response, 'Kendi yönetici yetkinizi düşüremezsiniz.', 400);
+            }
 
             // Kullanıcı adı değiştiyse mükerrer kontrolü
             if ($data['username'] !== $existingUser['username']) {
