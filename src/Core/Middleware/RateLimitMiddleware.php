@@ -161,7 +161,7 @@ class RateLimitMiddleware implements MiddlewareInterface
      */
     private function loadTrustedProxiesFromEnv(): array
     {
-        $raw = (string) ($_ENV['TRUSTED_PROXIES'] ?? getenv('TRUSTED_PROXIES') ?: '');
+        $raw = (string) ($_ENV['TRUSTED_PROXIES'] ?? (getenv('TRUSTED_PROXIES') !== false ? getenv('TRUSTED_PROXIES') : ''));
         if (trim($raw) === '') {
             return [];
         }
