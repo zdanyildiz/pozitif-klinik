@@ -20,6 +20,7 @@ use App\Domain\Examination\ExaminationRepository;
 use App\Domain\File\FileController;
 use App\Domain\File\FileRepository;
 use App\Domain\File\FileService;
+use App\Domain\Finance\PaymentController;
 use App\Domain\Finance\PaymentRepository;
 use App\Domain\Lab\LabRepository;
 use App\Domain\Patient\PatientRepository;
@@ -1092,6 +1093,278 @@ $assert(
     && $resPsDel->getStatusCode() === 500 && !str_contains((string) $resPsDel->getBody(), 'PLAT_SMS_DELETE_SECRET_LEAK')
     && $resPsSet->getStatusCode() === 500 && !str_contains((string) $resPsSet->getBody(), 'PLAT_SMS_SAVE_SECRET_LEAK'),
     'PlatformSmsController sanitizes exception messages across all 6 endpoints'
+);
+
+// ======================================================
+// 13. Cycle #17 HIGH: PaymentRepository discount/cancelled-payment accounting
+//     and split-payment validation + DB transaction atomicity
+// ======================================================
+
+// 13a. Real in-memory SQLite execution for PaymentRepository accounting & transaction rollback
+$sqlitePdo = new \PDO('sqlite::memory:');
+$sqlitePdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+$sqlitePdo->setAttribute(\PDO::ATTR_DEFAULT_FETCH_MODE, \PDO::FETCH_ASSOC);
+$sqlitePdo->sqliteCreateFunction('GREATEST', fn($a, $b) => max((float) $a, (float) $b));
+$sqlitePdo->sqliteCreateFunction('DATE', fn($v) => $v === null ? null : substr((string) $v, 0, 10));
+
+$sqlitePdo->exec("
+    CREATE TABLE ptn_cards (id INTEGER PRIMARY KEY, clinic_id INTEGER, name TEXT, tc_no TEXT, phone TEXT);
+    CREATE TABLE sys_users (id INTEGER PRIMARY KEY, clinic_id INTEGER, name TEXT);
+    CREATE TABLE cln_services (id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE cln_appointments (
+        id INTEGER PRIMARY KEY,
+        clinic_id INTEGER,
+        patient_id INTEGER,
+        doctor_id INTEGER,
+        appointment_date TEXT,
+        status TEXT DEFAULT 'pending',
+        payment_status TEXT DEFAULT 'unpaid',
+        general_discount_amount REAL DEFAULT 0
+    );
+    CREATE TABLE cln_appointment_items (
+        id INTEGER PRIMARY KEY,
+        clinic_id INTEGER,
+        appointment_id INTEGER,
+        service_id INTEGER,
+        item_name TEXT,
+        total_price REAL,
+        discount_amount REAL DEFAULT 0,
+        performer_id INTEGER
+    );
+    CREATE TABLE cln_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        clinic_id INTEGER,
+        patient_id INTEGER,
+        appointment_id INTEGER,
+        payment_type TEXT,
+        amount REAL,
+        currency TEXT DEFAULT 'TRY',
+        payment_date TEXT,
+        notes TEXT,
+        status TEXT DEFAULT 'completed',
+        created_by INTEGER
+    );
+    CREATE TABLE cln_examinations (id INTEGER PRIMARY KEY, clinic_id INTEGER, appointment_id INTEGER);
+    CREATE TABLE cln_patient_documents (id INTEGER PRIMARY KEY, clinic_id INTEGER, appointment_id INTEGER, document_type TEXT);
+");
+
+$sqlitePdo->exec("
+    INSERT INTO ptn_cards (id, clinic_id, name, tc_no, phone) VALUES (1, 1, 'Ali Veli', '', '');
+    INSERT INTO ptn_cards (id, clinic_id, name, tc_no, phone) VALUES (2, 1, 'Ayse Yilmaz', '', '');
+    INSERT INTO sys_users (id, clinic_id, name) VALUES (10, 1, 'Dr. Test');
+    INSERT INTO cln_services (id, name) VALUES (1, 'Muayene');
+
+    -- Patient 1, Appointment 100: gross 500, item discount 100, general discount 50 => net debt 350; paid 350 => 0 remaining
+    INSERT INTO cln_appointments (id, clinic_id, patient_id, doctor_id, appointment_date, status, general_discount_amount)
+        VALUES (100, 1, 1, 10, '2026-12-28 09:00:00', 'pending', 50);
+    INSERT INTO cln_appointment_items (id, clinic_id, appointment_id, service_id, item_name, total_price, discount_amount, performer_id)
+        VALUES (1, 1, 100, 1, 'Muayene', 500, 100, 10);
+    INSERT INTO cln_payments (clinic_id, patient_id, appointment_id, payment_type, amount, payment_date, status, created_by)
+        VALUES (1, 1, 100, 'cash', 350, '2026-12-28 09:30:00', 'completed', 10);
+    -- Cancelled payment must NOT count toward total_paid
+    INSERT INTO cln_payments (clinic_id, patient_id, appointment_id, payment_type, amount, payment_date, status, created_by)
+        VALUES (1, 1, 100, 'credit_card', 200, '2026-12-28 09:35:00', 'cancelled', 10);
+
+    -- Patient 2, Appointment 200: gross 100, general discount 250 (excess!) => clamped net debt 0
+    INSERT INTO cln_appointments (id, clinic_id, patient_id, doctor_id, appointment_date, status, general_discount_amount)
+        VALUES (200, 1, 2, 10, '2026-12-28 10:00:00', 'pending', 250);
+    INSERT INTO cln_appointment_items (id, clinic_id, appointment_id, service_id, item_name, total_price, discount_amount, performer_id)
+        VALUES (2, 1, 200, 1, 'Kontrol', 100, 0, 10);
+
+    -- Patient 2, Appointment 201: gross 400, item discount 50, general discount 30 => net debt 320; paid 100 (+ cancelled 500) => 220 remaining
+    INSERT INTO cln_appointments (id, clinic_id, patient_id, doctor_id, appointment_date, status, general_discount_amount)
+        VALUES (201, 1, 2, 10, '2026-12-28 11:00:00', 'pending', 30);
+    INSERT INTO cln_appointment_items (id, clinic_id, appointment_id, service_id, item_name, total_price, discount_amount, performer_id)
+        VALUES (3, 1, 201, 1, 'Islem', 400, 50, 10);
+    INSERT INTO cln_payments (clinic_id, patient_id, appointment_id, payment_type, amount, payment_date, status, created_by)
+        VALUES (1, 2, 201, 'cash', 100, '2026-12-28 11:15:00', 'completed', 10);
+    INSERT INTO cln_payments (clinic_id, patient_id, appointment_id, payment_type, amount, payment_date, status, created_by)
+        VALUES (1, 2, 201, 'bank_transfer', 500, '2026-12-28 11:20:00', 'cancelled', 10);
+");
+
+$sqliteDb = new class($sqlitePdo) extends Database {
+    public function __construct(private \PDO $pdo) {}
+    public function getConnection(): \PDO { return $this->pdo; }
+    public function query(string $sql, array $params = []): \PDOStatement
+    {
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt;
+    }
+    public function fetch(string $sql, array $params = []): array|false
+    {
+        return $this->query($sql, $params)->fetch();
+    }
+    public function fetchAll(string $sql, array $params = []): array
+    {
+        return $this->query($sql, $params)->fetchAll();
+    }
+    public function beginTransaction(): bool { return $this->pdo->beginTransaction(); }
+    public function commit(): bool { return $this->pdo->commit(); }
+    public function rollBack(): bool { return $this->pdo->rollBack(); }
+};
+$passthroughCrypto = new class extends CryptoService {
+    public function __construct() {}
+    public function decrypt(?string $data): ?string { return $data; }
+};
+$realPayRepo = new PaymentRepository($sqliteDb, $passthroughCrypto);
+
+// Discounted fully-paid appointment (100) and over-discounted (200) must NOT appear in getPendingPayments()
+$pending = $realPayRepo->getPendingPayments(1);
+$pendingIds = array_map(fn($r) => (int) $r['appointment_id'], $pending);
+$assert(
+    $pendingIds === [201]
+    && abs((float) $pending[0]['total_debt'] - 320.0) < 0.001
+    && abs((float) $pending[0]['total_paid'] - 100.0) < 0.001
+    && abs((float) $pending[0]['remaining_amount'] - 220.0) < 0.001,
+    'PaymentRepository::getPendingPayments excludes discounted fully-paid appointments and applies item/general discounts'
+);
+
+// Patient 1 balance must be exactly 0 (net debt 350 - completed paid 350; cancelled 200 excluded)
+$bal1 = $realPayRepo->getPatientBalance(1, 1);
+$assert(
+    abs($bal1['total_debt'] - 350.0) < 0.001
+    && abs($bal1['total_paid'] - 350.0) < 0.001
+    && abs($bal1['balance'] - 0.0) < 0.001,
+    'PaymentRepository::getPatientBalance shows 0 balance for discounted fully-paid appointment'
+);
+
+// Patient 2: Appointment 200 excess discount (-150) MUST NOT reduce Appointment 201 debt (320)
+$bal2 = $realPayRepo->getPatientBalance(1, 2);
+$assert(
+    abs($bal2['total_debt'] - 320.0) < 0.001
+    && abs($bal2['total_paid'] - 100.0) < 0.001
+    && abs($bal2['balance'] - 220.0) < 0.001,
+    'PaymentRepository::getPatientBalance clamps discount per appointment so Appt A discount cannot offset Appt B debt'
+);
+
+// getTransactionDetailWithServices excludes cancelled payment from totalPaid and deducts item + general discounts
+$txDetail = $realPayRepo->getTransactionDetailWithServices(1, 201);
+$assert(
+    abs($txDetail['summary']['total_debt'] - 320.0) < 0.001
+    && abs($txDetail['summary']['total_paid'] - 100.0) < 0.001
+    && abs($txDetail['summary']['balance'] - 220.0) < 0.001
+    && count($txDetail['payments']) === 1
+    && ($txDetail['payments'][0]['status'] ?? '') === 'completed',
+    'PaymentRepository::getTransactionDetailWithServices excludes cancelled payments and deducts item/general discounts'
+);
+
+// 13b. PHP-level guard in getTransactionDetailWithServices excludes cancelled payment even if DB mock returns it
+$fakeDb->queries = [];
+$fakeDb->fetchQueue = [['patient_id' => 1, 'app_date' => '2026-12-28', 'general_discount_amount' => 50]];
+$fakeDb->fetchQueue[] = [['total_price' => 300, 'discount_amount' => 40]];
+$fakeDb->fetchQueue[] = [
+    ['amount' => 100, 'status' => 'completed'],
+    ['amount' => 999, 'status' => 'cancelled'],
+];
+$mockTx = $payRepo->getTransactionDetailWithServices(1, 300);
+$assert(
+    abs($mockTx['summary']['total_debt'] - 210.0) < 0.001
+    && abs($mockTx['summary']['total_paid'] - 100.0) < 0.001
+    && abs($mockTx['summary']['balance'] - 110.0) < 0.001,
+    'PaymentRepository::getTransactionDetailWithServices guards cancelled status in PHP aggregation too'
+);
+
+// 13c. createMultiple rejects empty array & rolls back atomically on mid-loop failure
+$emptyMultiRejected = false;
+try {
+    $realPayRepo->createMultiple(1, [], 10);
+} catch (\InvalidArgumentException $e) {
+    $emptyMultiRejected = true;
+}
+$assert($emptyMultiRejected, 'PaymentRepository::createMultiple rejects empty payments array');
+
+$beforeCount = (int) $sqlitePdo->query("SELECT COUNT(*) FROM cln_payments")->fetchColumn();
+$multiRollbackTriggered = false;
+try {
+    $realPayRepo->createMultiple(1, [
+        ['patient_id' => 1, 'appointment_id' => 100, 'payment_type' => 'cash', 'amount' => 50, 'status' => 'cancelled'],
+        ['patient_id' => 999, 'appointment_id' => 100, 'payment_type' => 'cash', 'amount' => 25], // foreign patient -> throws
+    ], 10);
+} catch (\InvalidArgumentException $e) {
+    $multiRollbackTriggered = true;
+}
+$afterRollbackCount = (int) $sqlitePdo->query("SELECT COUNT(*) FROM cln_payments")->fetchColumn();
+$assert(
+    $multiRollbackTriggered && $afterRollbackCount === $beforeCount && !$sqlitePdo->inTransaction(),
+    'PaymentRepository::createMultiple rolls back transaction atomically on mid-loop failure'
+);
+
+// createMultiple forces status='completed' even if called directly with status='cancelled'
+$createdMultiIds = $realPayRepo->createMultiple(1, [
+    ['patient_id' => 2, 'appointment_id' => 201, 'payment_type' => 'cash', 'amount' => 20, 'status' => 'cancelled'],
+    ['patient_id' => 2, 'appointment_id' => 201, 'payment_type' => 'credit_card', 'amount' => 30, 'status' => 'cancelled'],
+], 10);
+$savedStatuses = $sqlitePdo->query(
+    "SELECT status FROM cln_payments WHERE id IN (" . implode(',', array_map('intval', $createdMultiIds)) . ")"
+)->fetchAll(\PDO::FETCH_COLUMN);
+$assert(
+    count($createdMultiIds) === 2 && $savedStatuses === ['completed', 'completed'],
+    'PaymentRepository::createMultiple commits atomically and forces status=completed'
+);
+
+// 13d. PaymentController::createPayment split & single validation + server-side status forcing
+$payCtrl = new PaymentController($ctrlContainer, $realPayRepo);
+$makePayReq = fn(mixed $body) => $requestFactory->createServerRequest('POST', '/api/payments')
+    ->withAttribute('clinic_id', 1)
+    ->withAttribute('jwt_payload', (object) ['sub' => 10, 'clinic_id' => 1, 'role' => 'admin'])
+    ->withParsedBody($body);
+
+$resEmptySplit = $payCtrl->createPayment($makePayReq(['payments' => []]), new Response());
+$assert($resEmptySplit->getStatusCode() === 422, 'PaymentController rejects empty payments[] with 422');
+
+$resNullSplit = $payCtrl->createPayment($makePayReq(['payments' => null]), new Response());
+$assert($resNullSplit->getStatusCode() === 422, 'PaymentController rejects null payments with 422');
+
+$resZeroAmt = $payCtrl->createPayment($makePayReq([
+    'payments' => [['patient_id' => 2, 'amount' => 0, 'payment_type' => 'cash']]
+]), new Response());
+$assert($resZeroAmt->getStatusCode() === 422, 'PaymentController rejects zero amount in split payment with 422');
+
+$resNegAmt = $payCtrl->createPayment($makePayReq([
+    'payments' => [
+        ['patient_id' => 2, 'amount' => 10, 'payment_type' => 'cash'],
+        ['patient_id' => 2, 'amount' => -5, 'payment_type' => 'cash'],
+    ]
+]), new Response());
+$assert($resNegAmt->getStatusCode() === 422, 'PaymentController rejects negative amount in split payment with 422');
+
+$resBadType = $payCtrl->createPayment($makePayReq([
+    'payments' => [['patient_id' => 2, 'amount' => 50, 'payment_type' => 'crypto']]
+]), new Response());
+$assert($resBadType->getStatusCode() === 422, 'PaymentController rejects invalid payment_type in split payment with 422');
+
+$resBadPatient = $payCtrl->createPayment($makePayReq([
+    'payments' => [['patient_id' => 0, 'amount' => 50, 'payment_type' => 'cash']]
+]), new Response());
+$assert($resBadPatient->getStatusCode() === 422, 'PaymentController rejects non-positive patient_id in split payment with 422');
+
+$resSplitCancelledStatus = $payCtrl->createPayment($makePayReq([
+    'payments' => [
+        ['patient_id' => 2, 'appointment_id' => 201, 'amount' => 15, 'payment_type' => 'cash', 'status' => 'cancelled'],
+    ]
+]), new Response());
+$splitBody = json_decode((string) $resSplitCancelledStatus->getBody(), true);
+$splitId = (int) ($splitBody['data']['ids'][0] ?? 0);
+$splitStatus = $sqlitePdo->query("SELECT status FROM cln_payments WHERE id = {$splitId}")->fetchColumn();
+$assert(
+    $resSplitCancelledStatus->getStatusCode() === 201 && $splitStatus === 'completed',
+    'PaymentController split payment ignores client-supplied status and forces completed'
+);
+
+$resSingleCancelledStatus = $payCtrl->createPayment($makePayReq([
+    'patient_id' => 2,
+    'appointment_id' => 201,
+    'amount' => 25,
+    'payment_type' => 'bank_transfer',
+    'status' => 'cancelled',
+]), new Response());
+$singleBody = json_decode((string) $resSingleCancelledStatus->getBody(), true);
+$singleId = (int) ($singleBody['data']['id'] ?? 0);
+$singleStatus = $sqlitePdo->query("SELECT status FROM cln_payments WHERE id = {$singleId}")->fetchColumn();
+$assert(
+    $resSingleCancelledStatus->getStatusCode() === 201 && $singleStatus === 'completed',
+    'PaymentController single payment ignores client-supplied status and forces completed'
 );
 
 // Cleanup temp test dir

@@ -75,23 +75,45 @@ class PaymentRepository
      */
     public function createMultiple(int $clinicId, array $payments, int $createdBy): array
     {
+        if (empty($payments)) {
+            throw new \InvalidArgumentException('En az bir ödeme kalemi gereklidir.');
+        }
+
         $ids = [];
         $appointmentIdsToUpdate = [];
+        $pdo = $this->db->getConnection();
+        $startedTransaction = !$pdo->inTransaction();
 
-        foreach ($payments as $payment) {
-            $payment['created_by'] = $createdBy;
-            $ids[] = $this->create($clinicId, $payment);
-            if (!empty($payment['appointment_id'])) {
-                $appointmentIdsToUpdate[] = (int) $payment['appointment_id'];
+        if ($startedTransaction) {
+            $this->db->beginTransaction();
+        }
+
+        try {
+            foreach ($payments as $payment) {
+                $payment['created_by'] = $createdBy;
+                $payment['status'] = 'completed';
+                $ids[] = $this->create($clinicId, $payment);
+                if (!empty($payment['appointment_id'])) {
+                    $appointmentIdsToUpdate[] = (int) $payment['appointment_id'];
+                }
             }
-        }
 
-        // Benzersiz randevu ID'lerini al ve her biri için ödeme durumunu güncelle
-        foreach (array_unique($appointmentIdsToUpdate) as $appId) {
-            $this->updateAppointmentPaymentStatus($clinicId, $appId);
-        }
+            // Benzersiz randevu ID'lerini al ve her biri için ödeme durumunu güncelle
+            foreach (array_unique($appointmentIdsToUpdate) as $appId) {
+                $this->updateAppointmentPaymentStatus($clinicId, $appId);
+            }
 
-        return $ids;
+            if ($startedTransaction) {
+                $this->db->commit();
+            }
+
+            return $ids;
+        } catch (\Throwable $e) {
+            if ($startedTransaction && $pdo->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
     }
 
     /**
@@ -183,30 +205,32 @@ class PaymentRepository
         // Fark > 0 ise listele.
 
         $sql = "
-            SELECT 
-                a.id as appointment_id,
-                a.appointment_date,
-                p.id as patient_id,
-                p.name as patient_name,
-                p.tc_no as patient_tc,
-                p.phone as patient_phone,
-                doc.name as doctor_name,
-                
-                (SELECT COALESCE(SUM(total_price), 0) 
-                 FROM cln_appointment_items 
-                 WHERE appointment_id = a.id) as total_debt,
-                 
-                (SELECT COALESCE(SUM(amount), 0) 
-                 FROM cln_payments 
-                 WHERE appointment_id = a.id AND status = 'completed') as total_paid
-                 
-            FROM cln_appointments a
-            JOIN ptn_cards p ON a.patient_id = p.id
-            LEFT JOIN sys_users doc ON a.doctor_id = doc.id
-            WHERE a.clinic_id = ? 
-              AND a.status != 'cancelled'
-            HAVING (total_debt - total_paid) > 0
-            ORDER BY a.appointment_date DESC
+            SELECT * FROM (
+                SELECT 
+                    a.id as appointment_id,
+                    a.appointment_date,
+                    p.id as patient_id,
+                    p.name as patient_name,
+                    p.tc_no as patient_tc,
+                    p.phone as patient_phone,
+                    doc.name as doctor_name,
+                    
+                    GREATEST(0, (SELECT COALESCE(SUM(total_price - COALESCE(discount_amount, 0)), 0) 
+                     FROM cln_appointment_items 
+                     WHERE clinic_id = a.clinic_id AND appointment_id = a.id) - COALESCE(a.general_discount_amount, 0)) as total_debt,
+                     
+                    (SELECT COALESCE(SUM(amount), 0) 
+                     FROM cln_payments 
+                     WHERE clinic_id = a.clinic_id AND appointment_id = a.id AND status = 'completed') as total_paid
+                     
+                FROM cln_appointments a
+                JOIN ptn_cards p ON a.patient_id = p.id
+                LEFT JOIN sys_users doc ON a.doctor_id = doc.id
+                WHERE a.clinic_id = ? 
+                  AND a.status != 'cancelled'
+            ) pending
+            WHERE (total_debt - total_paid) > 0
+            ORDER BY appointment_date DESC
             LIMIT 50
         ";
 
@@ -310,11 +334,18 @@ class PaymentRepository
      */
     public function getPatientBalance(int $clinicId, int $patientId): array
     {
-        // Toplam Borç (Randevulardan)
-        $debtSql = "SELECT SUM(total_price) as total_debt 
-                    FROM cln_appointment_items i
-                    JOIN cln_appointments a ON i.appointment_id = a.id
-                    WHERE a.clinic_id = ? AND a.patient_id = ? AND a.status != 'cancelled'";
+        // Toplam Borç (Randevu bazlı kalem ve genel indirimler düşülerek, her randevu >= 0 tabanlı)
+        $debtSql = "SELECT COALESCE(SUM(appt_debt), 0) as total_debt
+                    FROM (
+                        SELECT GREATEST(
+                            0,
+                            COALESCE(SUM(i.total_price - COALESCE(i.discount_amount, 0)), 0) - COALESCE(a.general_discount_amount, 0)
+                        ) as appt_debt
+                        FROM cln_appointments a
+                        LEFT JOIN cln_appointment_items i ON i.appointment_id = a.id AND i.clinic_id = a.clinic_id
+                        WHERE a.clinic_id = ? AND a.patient_id = ? AND a.status != 'cancelled'
+                        GROUP BY a.id, a.general_discount_amount
+                    ) as per_appointment_debt";
 
         $debt = (float) ($this->db->fetch($debtSql, [$clinicId, $patientId])['total_debt'] ?? 0);
 
@@ -564,7 +595,7 @@ class PaymentRepository
     public function getTransactionDetailWithServices(int $clinicId, int $appointmentId, ?string $paymentDate = null): array
     {
         // Önce referans randevuyu bul ki tarih ve hastayı bilelim
-        $refSql = "SELECT patient_id, DATE(appointment_date) as app_date FROM cln_appointments WHERE clinic_id = ? AND id = ?";
+        $refSql = "SELECT patient_id, DATE(appointment_date) as app_date, COALESCE(general_discount_amount, 0) as general_discount_amount FROM cln_appointments WHERE clinic_id = ? AND id = ?";
         $ref = $this->db->fetch($refSql, [$clinicId, $appointmentId]);
 
         if (!$ref)
@@ -580,7 +611,7 @@ class PaymentRepository
                 s.name as service_name,
                 u.name as performer_name
             FROM cln_appointment_items i
-            JOIN cln_appointments a ON i.appointment_id = a.id
+            JOIN cln_appointments a ON i.appointment_id = a.id AND a.clinic_id = i.clinic_id
             LEFT JOIN cln_services s ON i.service_id = s.id
             LEFT JOIN sys_users u ON i.performer_id = u.id
             WHERE i.clinic_id = ? 
@@ -596,6 +627,7 @@ class PaymentRepository
             FROM cln_payments 
             WHERE clinic_id = ? 
               AND patient_id = ? 
+              AND status = 'completed'
               AND (
                   (appointment_id IS NOT NULL AND appointment_id = ?) 
                   OR 
@@ -605,15 +637,19 @@ class PaymentRepository
         ";
         $payments = $this->db->fetchAll($paymentsSql, [$clinicId, $patientId, $appointmentId, $date]);
 
-        // 3. Özet Hesaplama
-        $totalDebt = 0;
+        // 3. Özet Hesaplama (kalem + genel indirim düşülerek ve iptal ödemeler hariç)
+        $itemsNet = 0.0;
         foreach ($items as $item) {
-            $totalDebt += (float) $item['total_price'];
+            $itemsNet += (float) $item['total_price'] - (float) ($item['discount_amount'] ?? 0);
         }
+        $generalDiscount = (float) ($ref['general_discount_amount'] ?? 0);
+        $totalDebt = max(0.0, $itemsNet - $generalDiscount);
 
-        $totalPaid = 0;
+        $totalPaid = 0.0;
         foreach ($payments as $p) {
-            $totalPaid += (float) $p['amount'];
+            if (($p['status'] ?? '') === 'completed') {
+                $totalPaid += (float) $p['amount'];
+            }
         }
 
         return [
