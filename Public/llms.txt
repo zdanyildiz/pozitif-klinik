@@ -5,7 +5,7 @@
 ## Temel Bilgiler ve Bağlantılar
 
 - [Ana Sayfa](https://pozitifklinik.tr/): Pozitif Klinik muayenehane ve poliklinik yönetim sistemi tanıtımı.
-- [90 Gün Ücretsiz Deneme](https://pozitifklinik.tr/register): Kredi kartı gerekmeden anında 90 gün boyunca tüm özellikleri sınırsız deneyimleyin (trial_90d).
+- [İletişim ve Demo](https://pozitifklinik.tr/iletisim): Kurumsal demo talebi, bilgi ve teknik destek için iletişim formu.
 - [Giriş Yap](https://pozitifklinik.tr/login): Kayıtlı hekim, sekreterya ve klinik personeli için yönetim paneli girişi.
 - [Randevu Sistemi](https://pozitifklinik.tr/appointment): Çoklu hekim randevu takvimi ve online randevu oluşturma.
 
@@ -48,11 +48,11 @@ Pozitif AI motoru, hastanın geçmiş yüzlerce satırlık muayene, tahlil ve am
 - Sodium tabanlı Blind Indexing ile şifreli veriler üzerinde performans kaybı yaşamadan güvenli arama yapılır.
 - Rol tabanlı erişim kontrolü (RBAC): Sekreterya sadece randevu ve tahsilat görürken, medikal detaylar sadece yetkili hekim tarafından görüntülenebilir.
 
-## Fiyatlandırma ve 90 Gün Ücretsiz Deneme (2026)
+## Fiyatlandırma
 
-- Standart 90 Gün Ücretsiz Deneme (trial_90d): Pozitif Klinik, hekimlerin klinik akışını tam anlamıyla deneyimlemesi için 90 gün boyunca sınırsız, taahhütsüz ve ücretsiz deneme sunar. Yapay hız kısıtlaması veya özellik engellemesi yoktur.
 - Muayenehane Paketi: 1.990 TL / ay (veya Yıllık 19.900 TL). Tek hekimli özel muayenehaneler için ideal; hasta takibi, dinamik muayene, kasa, SMS ve arşiv dahil.
 - Poliklinik Paketi: 3.990 TL / ay (veya Yıllık 39.900 TL). Çok hekimli klinikler, cerrahi tıp merkezleri ve poliklinikler için; sınırsız hekim, ameliyat takip modülü, laboratuvar ve öncelikli destek.
+- Demo ve kurumsal teklif talepleriniz için [İletişim](https://pozitifklinik.tr/iletisim) sayfasından bizimle iletişime geçebilirsiniz.
 
 ## İletişim ve Destek
 
