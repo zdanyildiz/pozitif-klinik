@@ -8,6 +8,7 @@ use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
 use App\Core\Attributes\Middleware;
 use App\Core\BaseController;
+use App\Middleware\RoleMiddleware;
 use App\Middleware\TenantMiddleware;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -150,6 +151,7 @@ class PaymentController extends BaseController
      * Ödeme iptal eder
      */
     #[Route('DELETE', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function cancelPayment(Request $request, Response $response, array $args): Response
     {
         $clinicId = (int) $this->getClinicId($request);

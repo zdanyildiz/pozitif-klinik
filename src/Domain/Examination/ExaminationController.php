@@ -10,6 +10,7 @@ use App\Core\Attributes\Route;
 use App\Core\Attributes\Middleware;
 use App\Core\Attributes\Group;
 use App\Core\BaseController;
+use App\Middleware\RoleMiddleware;
 use App\Middleware\TenantMiddleware;
 use App\Core\Service\LoggerService;
 use Psr\Container\ContainerInterface;
@@ -153,6 +154,7 @@ class ExaminationController extends BaseController
     }
 
     #[Route('POST', '')]
+    #[Middleware(RoleMiddleware::class)]
     public function createExamination(Request $request, Response $response): Response
     {
         $data = $request->getParsedBody() ?? [];
@@ -222,6 +224,7 @@ class ExaminationController extends BaseController
     }
 
     #[Route('PUT', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function updateExamination(Request $request, Response $response, array $args): Response
     {
         $id = (int) $args['id'];

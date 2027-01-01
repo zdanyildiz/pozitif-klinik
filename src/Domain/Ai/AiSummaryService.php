@@ -106,7 +106,7 @@ class AiSummaryService
         if (empty($newExams) && $latestSummary) {
             return [
                 'success' => true,
-                'summary' => $latestSummary['summary_text'],
+                'summary' => self::sanitizeHtml((string) ($latestSummary['summary_text'] ?? '')),
                 'message' => 'Yeni güncellenecek veri bulunamadığından mevcut özet getirildi.',
                 'is_cached' => true
             ];
@@ -146,6 +146,9 @@ class AiSummaryService
                     }
                 }
             }
+
+            // Allowlist tabanlı HTML sanitizasyonu (Stored XSS önlemi)
+            $summaryContent = self::sanitizeHtml((string) $summaryContent);
 
             // 7. Yeni Özeti DB'ye Kaydet
             $this->aiSettingsRepo->savePatientSummary($clinicId, $patientId, $summaryContent, $maxExamId);
@@ -276,6 +279,135 @@ class AiSummaryService
         }
 
         return $decoded['candidates'][0]['content']['parts'][0]['text'];
+    }
+
+    /**
+     * LLM tarafından üretilen summary_html içeriğini katı allowlist ile temizler.
+     *
+     * Script/iframe/svg/style gibi tehlikeli etiketleri içerikleriyle birlikte kaldırır;
+     * event handler (on*), style ve javascript:/vbscript:/data: URL'lerini temizler.
+     */
+    public static function sanitizeHtml(string $html): string
+    {
+        if (trim($html) === '') {
+            return '';
+        }
+
+        $allowedTags = [
+            'p', 'br', 'strong', 'b', 'em', 'i', 'u',
+            'ul', 'ol', 'li',
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            'blockquote', 'hr',
+            'table', 'thead', 'tbody', 'tr', 'th', 'td',
+            'span', 'div', 'a',
+        ];
+
+        $dropWithContent = [
+            'script', 'style', 'iframe', 'frame', 'frameset',
+            'object', 'embed', 'applet', 'svg', 'math',
+            'form', 'input', 'button', 'textarea', 'select', 'option',
+            'noscript', 'template', 'head', 'meta', 'link', 'base',
+            'img', 'video', 'audio', 'source', 'track',
+        ];
+
+        $previousUseErrors = libxml_use_internal_errors(true);
+        $dom = new \DOMDocument('1.0', 'UTF-8');
+        $wrapperId = '__gp_ai_summary_root__';
+        $wrapped = '<?xml encoding="utf-8" ?><div id="' . $wrapperId . '">' . $html . '</div>';
+        $dom->loadHTML($wrapped, LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD | LIBXML_NOERROR | LIBXML_NOWARNING);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previousUseErrors);
+
+        $root = $dom->getElementById($wrapperId);
+        if (!$root) {
+            return htmlspecialchars($html, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        }
+
+        $cleanNode = static function (\DOMNode $node) use (&$cleanNode, $allowedTags, $dropWithContent, $dom): void {
+            if (!$node->hasChildNodes()) {
+                return;
+            }
+
+            // Snapshot children because DOM mutations shift live NodeList indices
+            $children = [];
+            foreach ($node->childNodes as $child) {
+                $children[] = $child;
+            }
+
+            foreach ($children as $child) {
+                if ($child->nodeType === XML_COMMENT_NODE) {
+                    $node->removeChild($child);
+                    continue;
+                }
+
+                if ($child->nodeType !== XML_ELEMENT_NODE) {
+                    continue;
+                }
+
+                /** @var \DOMElement $child */
+                $tag = strtolower($child->nodeName);
+
+                if (in_array($tag, $dropWithContent, true)) {
+                    $node->removeChild($child);
+                    continue;
+                }
+
+                // Clean descendants first
+                $cleanNode($child);
+
+                if (!in_array($tag, $allowedTags, true)) {
+                    // Unwrap disallowed tag while preserving its sanitized children
+                    while ($child->firstChild) {
+                        $node->insertBefore($child->firstChild, $child);
+                    }
+                    $node->removeChild($child);
+                    continue;
+                }
+
+                // Strip all attributes except strictly validated ones
+                if ($child->hasAttributes()) {
+                    $attrNames = [];
+                    foreach ($child->attributes as $attr) {
+                        $attrNames[] = $attr->nodeName;
+                    }
+
+                    foreach ($attrNames as $attrName) {
+                        $lower = strtolower($attrName);
+                        $value = $child->getAttribute($attrName);
+
+                        if ($tag === 'a' && $lower === 'href') {
+                            $decoded = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                            // Strip control chars and ASCII whitespace used for scheme obfuscation
+                            $normalized = preg_replace('/[\x00-\x20\x7F]+/', '', $decoded) ?? '';
+                            if (preg_match('/^(https?:\/\/|mailto:)/i', $normalized)) {
+                                $child->setAttribute('href', trim($decoded));
+                                $child->setAttribute('rel', 'noopener noreferrer');
+                            } else {
+                                $child->removeAttribute($attrName);
+                            }
+                            continue;
+                        }
+
+                        if (($tag === 'td' || $tag === 'th') && ($lower === 'colspan' || $lower === 'rowspan')) {
+                            if (ctype_digit($value) && (int) $value >= 1 && (int) $value <= 20) {
+                                continue;
+                            }
+                        }
+
+                        $child->removeAttribute($attrName);
+                    }
+                }
+            }
+        };
+
+        $cleanNode($root);
+
+        $output = '';
+        foreach ($root->childNodes as $child) {
+            $output .= $dom->saveHTML($child);
+        }
+
+        return $output;
     }
 
     private function calculateAge(?string $birthDate): ?int

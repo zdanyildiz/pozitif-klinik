@@ -260,4 +260,9 @@ return [
             $c->get(\App\Domain\Document\DocumentRepository::class)
         );
     },
+
+    // Role Middleware (default: admin & doctor; blocks secretary on protected endpoints)
+    \App\Middleware\RoleMiddleware::class => function () {
+        return new \App\Middleware\RoleMiddleware(['admin', 'doctor']);
+    },
 ];

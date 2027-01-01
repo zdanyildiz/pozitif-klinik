@@ -214,11 +214,14 @@ class LabRepository
             return false;
         }
 
-        // Bağlı kalemleri sil
-        $this->db->query("DELETE FROM cln_lab_result_items WHERE result_id = ?", [$resultId]);
+        // Bağlı kalemleri sil (klinik izolasyonu ile)
+        $this->db->query(
+            "DELETE FROM cln_lab_result_items WHERE result_id = ? AND EXISTS (SELECT 1 FROM cln_lab_results r WHERE r.id = cln_lab_result_items.result_id AND r.clinic_id = ?)",
+            [$resultId, $clinicId]
+        );
 
-        // Ana kaydı sil
-        $stmt = $this->db->query("DELETE FROM cln_lab_results WHERE id = ?", [$resultId]);
+        // Ana kaydı sil (klinik izolasyonu ile)
+        $stmt = $this->db->query("DELETE FROM cln_lab_results WHERE id = ? AND clinic_id = ?", [$resultId, $clinicId]);
 
         return $stmt->rowCount() > 0;
     }

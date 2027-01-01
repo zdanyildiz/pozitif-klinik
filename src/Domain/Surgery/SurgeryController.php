@@ -8,6 +8,7 @@ use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
 use App\Core\Attributes\Middleware;
 use App\Core\BaseController;
+use App\Middleware\RoleMiddleware;
 use App\Middleware\TenantMiddleware;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -55,6 +56,7 @@ class SurgeryController extends BaseController
     }
 
     #[Route('POST', '')]
+    #[Middleware(RoleMiddleware::class)]
     public function create(Request $request, Response $response): Response
     {
         $clinicId = (int) $this->getClinicId($request);
@@ -75,6 +77,7 @@ class SurgeryController extends BaseController
     }
 
     #[Route('PUT', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function update(Request $request, Response $response, array $args): Response
     {
         $clinicId = (int) $this->getClinicId($request);
@@ -96,6 +99,7 @@ class SurgeryController extends BaseController
     }
 
     #[Route('PUT', '/{id:[0-9]+}/status')]
+    #[Middleware(RoleMiddleware::class)]
     public function updateStatus(Request $request, Response $response, array $args): Response
     {
         $clinicId = (int) $this->getClinicId($request);
@@ -113,6 +117,7 @@ class SurgeryController extends BaseController
     }
 
     #[Route('DELETE', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function delete(Request $request, Response $response, array $args): Response
     {
         $clinicId = (int) $this->getClinicId($request);

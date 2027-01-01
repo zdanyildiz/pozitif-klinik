@@ -8,6 +8,7 @@ use App\Core\BaseController;
 use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
 use App\Core\Attributes\Middleware;
+use App\Middleware\RoleMiddleware;
 use App\Middleware\TenantMiddleware;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -107,6 +108,7 @@ class ServiceController extends BaseController
      * Yeni hizmet oluştur (POST /api/services)
      */
     #[Route('POST', '')]
+    #[Middleware(RoleMiddleware::class)]
     public function create(Request $request, Response $response): Response
     {
         $clinicId = (int) $request->getAttribute('clinic_id');
@@ -138,6 +140,7 @@ class ServiceController extends BaseController
      * Hizmet güncelle (PUT /api/services/{id})
      */
     #[Route('PUT', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function update(Request $request, Response $response, array $args): Response
     {
         $clinicId = (int) $request->getAttribute('clinic_id');
@@ -176,6 +179,7 @@ class ServiceController extends BaseController
      * Hizmeti pasif yap (DELETE /api/services/{id})
      */
     #[Route('DELETE', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function delete(Request $request, Response $response, array $args): Response
     {
         $clinicId = (int) $request->getAttribute('clinic_id');

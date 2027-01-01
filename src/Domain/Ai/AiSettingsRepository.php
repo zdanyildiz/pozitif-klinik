@@ -102,7 +102,15 @@ class AiSettingsRepository
                 ORDER BY created_at DESC LIMIT 1";
 
         $result = $this->db->fetch($sql, [$clinicId, $patientId]);
-        return $result ?: null;
+        if (!$result) {
+            return null;
+        }
+
+        if (isset($result['summary_text'])) {
+            $result['summary_text'] = AiSummaryService::sanitizeHtml((string) $result['summary_text']);
+        }
+
+        return $result;
     }
 
     /**

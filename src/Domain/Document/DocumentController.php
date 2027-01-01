@@ -10,6 +10,7 @@ use App\Core\Attributes\Route;
 use App\Core\Attributes\Middleware;
 use App\Core\Attributes\Group;
 use App\Core\BaseController;
+use App\Middleware\RoleMiddleware;
 use App\Middleware\TenantMiddleware;
 use Psr\Container\ContainerInterface;
 
@@ -285,6 +286,7 @@ class DocumentController extends BaseController
      * DELETE /api/documents/{id}
      */
     #[Route('DELETE', '/{id:[0-9]+}')]
+    #[Middleware(RoleMiddleware::class)]
     public function deleteDocument(Request $request, Response $response, array $args): Response
     {
         $clinicId = $this->getClinicId($request);

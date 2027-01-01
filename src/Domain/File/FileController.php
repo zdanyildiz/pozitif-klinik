@@ -8,6 +8,7 @@ use App\Core\BaseController;
 use App\Core\Attributes\Route;
 use App\Core\Attributes\Group;
 use App\Core\Attributes\Middleware;
+use App\Middleware\RoleMiddleware;
 use App\Middleware\TenantMiddleware;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface as Response;
@@ -237,6 +238,7 @@ class FileController extends BaseController
      * DELETE /api/files/{uuid}
      */
     #[Route('DELETE', '/{uuid}')]
+    #[Middleware(RoleMiddleware::class)]
     public function delete(Request $request, Response $response, array $args): Response
     {
         $clinicId = $this->getClinicId($request);
