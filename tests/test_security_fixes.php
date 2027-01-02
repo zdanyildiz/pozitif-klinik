@@ -1367,6 +1367,30 @@ $assert(
     'PaymentController single payment ignores client-supplied status and forces completed'
 );
 
+// ======================================================
+// 14. c67_klinik_platform_specialties_no_auth: SpecialtyController auth gate
+// ======================================================
+$specRef = new ReflectionClass(\App\Web\Controllers\Platform\SpecialtyController::class);
+$specMwAttrs = $specRef->getAttributes(\App\Core\Attributes\Middleware::class);
+$hasSpecPlatformAdminMw = false;
+foreach ($specMwAttrs as $attr) {
+    $args = $attr->getArguments();
+    if (($args[0] ?? null) === PlatformAdminMiddleware::class) {
+        $hasSpecPlatformAdminMw = true;
+    }
+}
+$assert($hasSpecPlatformAdminMw, 'SpecialtyController has class-level #[Middleware(PlatformAdminMiddleware::class)]');
+
+$reqSpec = $requestFactory->createServerRequest('GET', 'https://pozitifklinik.tr/platform/specialties');
+$resSpecAnon = $mwAnon->process($reqSpec, $okHandler);
+$assert($resSpecAnon->getStatusCode() === 401, 'GET /platform/specialties unauthenticated request is blocked with 401');
+
+$resSpecClinicAdmin = $mwClinicAdmin->process($reqSpec, $okHandler);
+$assert($resSpecClinicAdmin->getStatusCode() === 403, 'GET /platform/specialties non-platform_admin session is blocked with 403');
+
+$resSpecPlatformAdmin = $mwPlat->process($reqSpec, $okHandler);
+$assert($resSpecPlatformAdmin->getStatusCode() === 200, 'GET /platform/specialties platform_admin session is allowed (200)');
+
 // Cleanup temp test dir
 $it = new RecursiveIteratorIterator(
     new RecursiveDirectoryIterator($tmpRoot, FilesystemIterator::SKIP_DOTS),

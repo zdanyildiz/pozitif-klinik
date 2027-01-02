@@ -15,6 +15,7 @@ use Slim\Views\Twig;
 use App\Domain\Platform\MedicalSpecialtyRepository;
 
 #[Group('/platform/specialties')]
+#[Middleware(PlatformAdminMiddleware::class)]
 class SpecialtyController
 {
     private Twig $view;
